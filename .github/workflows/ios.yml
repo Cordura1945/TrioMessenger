@@ -4,6 +4,7 @@ name: iPhone-App bauen
 # UNSIGNIERTE .ipa. Signieren und Installieren übernimmt Feather auf dem iPhone.
 # Feste Download-Adresse: …/releases/download/app-latest/Trio.ipa
 # Feather-Quelle:         …/releases/download/app-latest/source.json
+# Läuft kostenlos, weil das Repo öffentlich ist.
 on:
   push:
     branches: [main, dev, 'claude/**']
