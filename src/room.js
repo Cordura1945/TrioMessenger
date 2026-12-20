@@ -4,8 +4,9 @@
 // Die KIs werden ausschließlich über ClientRegistry → AIClient angesprochen.
 // Zugangsdaten liegen zentral im CredentialStore; dieser Code liest keine Keys.
 import { DurableObject } from 'cloudflare:workers';
-import { AGENT_ORDER, AGENTS, agentName, findMentions, mentionAliases } from './agents.js';
-import { prettyModelName } from './ai/venice.js';
+import { AGENT_ORDER, AGENTS, VENICE_SLOTS, agentName, findMentions, mentionAliases, mentionLabel } from './agents.js';
+import { prettyModelName, VeniceClient } from './ai/venice.js';
+import { veniceImageTools } from './tools/venice-image.js';
 import { PROVIDER_INFO, createDefaultRegistry } from './ai/registry.js';
 import { CREDENTIAL_NAMES, CredentialStore } from './auth/credentials.js';
 import { GROK_CREDENTIAL, pollGrokDeviceLogin, startGrokDeviceLogin } from './auth/grok-session.js';
@@ -48,7 +49,7 @@ export const DEFAULT_SETTINGS = {
   maxTokens: 4096,
   approvals: DEFAULT_APPROVALS,
   agents: Object.fromEntries(
-    Object.values(AGENTS).map((a) => [a.id, { enabled: a.id !== 'venice', model: a.defaultModel, role: a.role, authType: 'apiKey', ...(a.dynamicName ? { name: a.name } : {}) }]),
+    Object.values(AGENTS).map((a) => [a.id, { enabled: !a.dynamicName, model: a.defaultModel, role: a.role, authType: 'apiKey', ...(a.dynamicName ? { name: a.name } : {}) }]),
   ),
 };
 
@@ -340,7 +341,18 @@ export class Room extends DurableObject {
         this.saveSettings(msg.settings || {});
         const after = this.settings().agents;
         for (const id of Object.keys(after)) if (before[id].authType !== after[id].authType) await this.pickModelAfterLogin(id);
-        if (after.venice && (before.venice.model !== after.venice.model || (!before.venice.enabled && after.venice.enabled))) await this.updateVeniceMember();
+        for (const id of VENICE_SLOTS) {
+          if (before[id].model !== after[id].model || (!before[id].enabled && after[id].enabled)) await this.updateVeniceMember(id);
+        }
+        // Wer gerade eingeschaltet wurde, kommt in den Chat, aus dem die Einstellung kam.
+        const chat = msg.chatId != null && this.chat(Number(msg.chatId));
+        if (chat) {
+          const added = Object.keys(after).filter((id) => !before[id].enabled && after[id].enabled && !chat.members.includes(id));
+          if (added.length) {
+            this.updateChat(chat.id, { members: [...chat.members, ...added] });
+            this.broadcast({ type: 'chats', chats: this.listChats() });
+          }
+        }
         return this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
       }
       case 'credential_set':
@@ -348,8 +360,8 @@ export class Room extends DurableObject {
         await this.credentials.set(msg.name, msg.value);
         if (msg.name === 'venice') {
           const agents = this.settings().agents;
-          for (const id of Object.keys(agents)) if (agents[id].authType === 'venice' && id !== 'venice') await this.pickModelAfterLogin(id);
-          await this.updateVeniceMember();
+          for (const id of Object.keys(agents)) if (agents[id].authType === 'venice' && AGENTS[id].provider !== 'venice') await this.pickModelAfterLogin(id);
+          for (const id of VENICE_SLOTS) if (id === 'venice' || agents[id].enabled) await this.updateVeniceMember(id);
         }
         return this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
       case 'credential_delete':
@@ -523,8 +535,9 @@ export class Room extends DurableObject {
    * Venice-Mitglied: Modell prüfen (ohne Modell: Venice-Standard nehmen), Namen im Chat und
    * Werkzeug-Fähigkeit aus dem Katalog übernehmen.
    */
-  async updateVeniceMember() {
-    const config = this.settings().agents.venice;
+  async updateVeniceMember(id = 'venice') {
+    const settings = this.settings();
+    const config = settings.agents[id];
     if (!config) return;
     let info = this.veniceModels && Date.now() - this.veniceModelsAt < 10 * 60_000 ? this.veniceModels : [];
     if (!info.length) {
@@ -537,14 +550,21 @@ export class Room extends DurableObject {
         // ohne Key oder Netz: Name aus der Modell-ID
       }
     }
+    // Neuer Platz ohne Modell: eines nehmen, das die anderen Venice-Plätze noch nicht haben.
+    const used = VENICE_SLOTS.filter((other) => other !== id && settings.agents[other]?.enabled).map((other) => settings.agents[other].model);
     let model = info.find((m) => m.id === config.model);
-    if (!model && info.length) model = info.find((m) => m.traits.includes('default') && m.functions) || info.find((m) => m.functions) || info[0];
-    const id = model?.id || config.model;
-    if (!id) return;
-    const keepName = !model && id === config.model && config.name && config.name !== AGENTS.venice.name;
-    this.saveSettings({ agents: { venice: { model: id, name: keepName ? config.name : model?.name || prettyModelName(id) } } });
+    if (!model && info.length) {
+      const free = info.filter((m) => !used.includes(m.id));
+      model = free.find((m) => m.traits.includes('default') && m.functions) || free.find((m) => m.functions) || free[0] || info[0];
+    }
+    const modelId = model?.id || config.model;
+    if (!modelId) return;
+    const keepName = !model && modelId === config.model && config.name && config.name !== AGENTS[id].name;
+    this.saveSettings({ agents: { [id]: { model: modelId, name: keepName ? config.name : model?.name || prettyModelName(modelId) } } });
     const next = this.settings();
-    next.agents.venice.noTools = model ? !model.functions : false;
+    next.agents[id].functions = model ? model.functions : true;
+    next.agents[id].vision = model ? model.vision : false;
+    delete next.agents[id].noTools;
     this.sql.exec("INSERT INTO settings (key, value) VALUES ('main', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify(next));
   }
 
@@ -611,14 +631,13 @@ export class Room extends DurableObject {
     const next = { name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 40) : chat.name, members: Array.isArray(members) ? cleanMembers(members) : chat.members };
     this.sql.exec('UPDATE chats SET name = ?, members = ? WHERE id = ?', next.name, JSON.stringify(next.members), id);
     const settings = this.settings();
-    const removed = chat.members.filter((m) => !next.members.includes(m));
-    const added = next.members.filter((m) => !chat.members.includes(m));
+    const shown = (m) => settings.agents[m]?.enabled;
+    const removed = chat.members.filter((m) => !next.members.includes(m) && shown(m));
+    const added = next.members.filter((m) => !chat.members.includes(m) && shown(m));
     for (const m of removed) this.addEvent(`👋 ${agentName(m, settings)} ist nicht mehr in diesem Chat.`, 'event', id);
     for (const m of added) this.addEvent(`➕ ${agentName(m, settings)} ist jetzt in diesem Chat.`, 'event', id);
-    if (removed.length) {
-      const run = this.runFor(id);
-      run.queue = run.queue.filter((q) => !removed.includes(q));
-    }
+    const run = this.runFor(id);
+    run.queue = run.queue.filter((q) => next.members.includes(q));
   }
 
   /** Mitglieder eines Chats, die auch in den Einstellungen aktiv sind. */
@@ -712,7 +731,17 @@ export class Room extends DurableObject {
    * Client für ein Mitglied. Mit Freigabe-Politik 'turn' oder 'always' läuft jede Anbieteranfrage
    * über createGuardedClient (PR #7); 'never' (Standard) fragt nicht.
    */
-  clientFor(agentId, { approvals, signal, chatId } = {}) {
+  clientFor(agentId, options = {}) {
+    const result = this.#clientFor(agentId, options);
+    const config = this.settings().agents[agentId];
+    if (result.client instanceof VeniceClient && AGENTS[agentId].provider === 'venice') {
+      result.client.nativeTools = config.functions !== false && !config.noTools;
+      result.client.vision = Boolean(config.vision);
+    }
+    return result;
+  }
+
+  #clientFor(agentId, { approvals, signal, chatId } = {}) {
     const config = this.settings().agents[agentId];
     const mode = approvals?.providerRequests || 'never';
     const base = { authType: config.authType, model: config.model, credentials: this.credentials };
@@ -787,12 +816,20 @@ export class Room extends DurableObject {
 
     const github = await this.githubConfig();
     const hub = createToolHub({
-      tools: [...taskTools(), ...(github ? githubTools() : [])],
+      tools: [...taskTools(), ...(github ? githubTools() : []), ...(client.generateImage ? veniceImageTools() : [])],
       policy: { githubRepo: github?.repo, currency: 'USD' },
       ttlMs: APPROVAL_TTL_MS,
     });
-    const tools = settings.agents[agentId].noTools ? [] : hub.list(agentId);
+    // Alle bekommen alle Werkzeuge. Modelle ohne Function Calling lernen sie über den Prompt (Venice).
+    const tools = hub.list(agentId);
+    const outFiles = [];
     const toolContext = {
+      client,
+      attach: async (f) => {
+        const ref = fileRef(await this.files.save({ name: f.filename, mime: f.mimeType, bytes: f.bytes, createdBy: agentId }));
+        outFiles.push(ref);
+        return ref;
+      },
       agentId,
       chatId,
       signal,
@@ -808,15 +845,22 @@ export class Room extends DurableObject {
     };
 
     const activeAgents = this.chatMembers(chatId, settings);
+    const teamCapabilities = {};
+    for (const id of activeAgents) {
+      try {
+        teamCapabilities[id] = id === agentId ? client.capabilities : this.clientFor(id).client.capabilities;
+      } catch {
+        teamCapabilities[id] = [];
+      }
+    }
     const system = buildSystemPrompt({
-      agentId, settings: this.promptSettings(settings), tasks: this.listTasks(true), activeAgents, hasGithub: Boolean(github), capabilities: client.capabilities,
+      agentId, settings: this.promptSettings(settings), tasks: this.listTasks(true), activeAgents, hasGithub: Boolean(github), capabilities: client.capabilities, teamCapabilities,
     });
     const history = this.recentMessages(HISTORY_FOR_AGENTS, chatId);
     const transcript = buildTranscript({ agentId, history, settings: this.promptSettings(settings), aiFileMaxBytes: AI_FILE_MAX_BYTES });
     const attachments = this.newFilesFor(agentId, history).map((f) => this.files.part(f));
     const messages = [{ role: 'user', content: attachments.length ? [{ type: 'text', text: transcript }, ...attachments] : transcript }];
     let state = this.agentState(agentId);
-    const outFiles = [];
 
     this.setTyping(agentId, chatId);
     const segments = [];
@@ -1064,6 +1108,10 @@ export class Room extends DurableObject {
       agents[a.id] = {
         id: a.id,
         name: agentName(a.id, settings),
+        mention: mentionLabel(a.id, settings),
+        slot: a.slot || (a.dynamicName ? 1 : 0),
+        functions: settings.agents[a.id].functions !== false && !settings.agents[a.id].noTools,
+        vision: Boolean(settings.agents[a.id].vision),
         dynamicName: Boolean(a.dynamicName),
         provider: a.provider,
         providerLabel: PROVIDER_INFO[a.provider]?.label || a.provider,
