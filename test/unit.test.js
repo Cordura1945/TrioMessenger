@@ -235,5 +235,10 @@ describe('Grok: Werkzeug-Runde', () => {
     }));
     expect(fetchImpl.calls[1].body.previous_response_id).toBe('resp_g1');
     expect(fetchImpl.calls[1].body.instructions).toBeUndefined();
+    // Rolle bleibt erhalten: Anweisungen als Systemnachricht im input
+    expect(fetchImpl.calls[1].body.input).toEqual([
+      { role: 'system', content: 'sys' },
+      { type: 'function_call_output', call_id: 'call_g', output: '79 Dateien' },
+    ]);
   });
 });

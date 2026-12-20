@@ -38,7 +38,8 @@ export class OpenAIResponsesClient extends AIClient {
   constructor({ provider, baseUrl, model, auth, fetchImpl, builtinTools = [], inputFiles = true, plan = false, instructionsWithPrevious = true }) {
     super({ provider, model, auth, fetchImpl });
     // OpenAI übernimmt instructions nicht über previous_response_id (also erneut senden);
-    // xAI lehnt beides zusammen ab und behält die Anweisungen selbst (false).
+    // xAI lehnt beides zusammen ab (false): dann gehen die Anweisungen als Systemnachricht
+    // in den input – so behält Grok seine Rolle auch nach Werkzeug-Runden (Vorschlag ChatGPT).
     this.instructionsWithPrevious = instructionsWithPrevious;
     this.baseUrl = baseUrl;
     this.builtinTools = builtinTools;
@@ -65,7 +66,9 @@ export class OpenAIResponsesClient extends AIClient {
   async *streamMessage(req) {
     const { base, headers } = await this.#auth();
     const tools = this.#tools(req.tools);
-    const { input, previousId } = this.plan ? { input: await this.#fullInput(req.messages), previousId: null } : await this.#input(req.messages);
+    const prepared = this.plan ? { input: await this.#fullInput(req.messages), previousId: null } : await this.#input(req.messages);
+    const { previousId } = prepared;
+    const input = previousId && !this.instructionsWithPrevious && req.system ? [{ role: 'system', content: req.system }, ...prepared.input] : prepared.input;
     const body = this.plan
       ? { model: this.model, instructions: req.system, input, stream: true, store: false, include: ['reasoning.encrypted_content'], ...(tools.length ? { tools } : {}) }
       : {
