@@ -132,9 +132,9 @@ describe('Registry und Anmeldung', () => {
 
   test('Grok mit Abo: Gerätecode-Provider, Responses-Client, auth.json-Format', async () => {
     const registry = createDefaultRegistry();
-    expect(registry.authTypes('xai')).toEqual(['apiKey', 'session']);
-    expect(registry.authTypes('openai')).toEqual(['apiKey', 'chatgpt']);
-    expect(registry.authTypes('anthropic')).toEqual(['apiKey']);
+    expect(registry.authTypes('xai')).toEqual(['apiKey', 'session', 'venice']);
+    expect(registry.authTypes('openai')).toEqual(['apiKey', 'chatgpt', 'venice']);
+    expect(registry.authTypes('anthropic')).toEqual(['apiKey', 'venice']);
     const authJson = { 'https://auth.x.ai::b1a00492': { key: 'tok-abc', refresh_token: 'r1', expires_at: Math.floor(Date.now() / 1000) + 7200 } };
     const fetchImpl = mockFetch({ xai: [() => responsesStream({ text: 'Abo läuft.' })] });
     const { auth, client } = registry.create({ provider: 'xai', authType: 'session', model: 'grok-4.7', credentials: memoryStore({ GROK_AUTH_JSON: JSON.stringify(authJson) }), fetchImpl });
