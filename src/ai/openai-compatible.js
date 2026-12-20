@@ -16,6 +16,8 @@ export class OpenAICompatibleClient extends AIClient {
     this.baseUrl = baseUrl;
     this.tokenParam = tokenParam;
     this.streamUsage = streamUsage;
+    /** Zusätzliche Felder im Anfrage-Body (z. B. venice_parameters). */
+    this.extraBody = {};
   }
 
   async #target(path) {
@@ -24,7 +26,7 @@ export class OpenAICompatibleClient extends AIClient {
   }
 
   #body({ system, messages, tools = [], maxTokens = 4096 }, stream) {
-    const body = { model: this.model, messages: toOpenAIMessages(system, messages), [this.tokenParam]: maxTokens };
+    const body = { model: this.model, messages: toOpenAIMessages(system, messages), [this.tokenParam]: maxTokens, ...this.extraBody };
     if (tools.length) {
       body.tools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } }));
       body.tool_choice = 'auto';

@@ -36,7 +36,7 @@ describe('Erwähnungen', () => {
   test('findet Namen, Aliasse und @alle in Reihenfolge', () => {
     expect(findMentions('Hey @Grok und @claude!')).toEqual(['grok', 'claude']);
     expect(findMentions('@gpt bitte')).toEqual(['chatgpt']);
-    expect(findMentions('@alle kurz')).toEqual(['chatgpt', 'grok', 'venice', 'claude']);
+    expect(findMentions('@alle kurz')).toEqual(['chatgpt', 'grok', 'venice', 'venice2', 'venice3', 'venice4', 'claude']);
     expect(findMentions('mail@claude.de ist keine Erwähnung? @niemand')).toEqual(['claude']);
   });
   test('cleanReply entfernt nachgeahmte Präfixe', () => {
@@ -213,7 +213,7 @@ describe('Responses API (ChatGPT, Grok)', () => {
 describe('Erwähnungen', () => {
   test('zitierte Zeilen beim Antworten zählen nicht', () => {
     expect(findMentions('> ChatGPT: Ideen … @Grok, passt das?\n\n@ChatGPT bitte ohne Glitzer')).toEqual(['chatgpt']);
-    expect(findMentions('@alle los')).toEqual(['chatgpt', 'grok', 'venice', 'claude']);
+    expect(findMentions('@alle los')).toEqual(['chatgpt', 'grok', 'venice', 'venice2', 'venice3', 'venice4', 'claude']);
   });
 });
 
