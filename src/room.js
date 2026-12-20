@@ -213,6 +213,10 @@ export class Room extends DurableObject {
       typing: this.typing,
       files: this.files.info,
       approvals: [...this.approvals.values()].map((a) => a.card),
+      grokLogin: (() => {
+        const p = this.getKey('login:grok');
+        return p && Date.now() < p.expiresAt ? { step: 'pending', ...(p.show || {}), interval: p.interval } : null;
+      })(),
     });
   }
 
@@ -425,36 +429,48 @@ export class Room extends DurableObject {
   async grokLoginStart(ws) {
     try {
       const { show, pending } = await startGrokDeviceLogin(this.http);
-      this.setKey('login:grok', pending);
+      this.setKey('login:grok', { ...pending, show });
       this.send(ws, { type: 'grok_login', step: 'code', ...show });
+      // Der Server fragt selbst bei xAI nach – auch wenn die App im Hintergrund ist.
+      await this.ctx.storage.setAlarm?.(Date.now() + pending.interval * 1000);
     } catch (error) {
       this.send(ws, { type: 'grok_login', step: 'error', error: error.message });
     }
   }
 
   async grokLoginPoll(ws) {
+    const reply = (data) => (ws ? this.send(ws, data) : this.broadcast(data));
     const pending = this.getKey('login:grok');
-    if (!pending) return this.send(ws, { type: 'grok_login', step: 'error', error: 'Keine Anmeldung offen – bitte neu starten.' });
-    if (Date.now() - pending.lastPoll < pending.interval * 1000 - 500) return this.send(ws, { type: 'grok_login', step: 'pending' });
+    if (!pending) return reply({ type: 'grok_login', step: 'idle' });
+    if (Date.now() - pending.lastPoll < pending.interval * 1000 - 500) return reply({ type: 'grok_login', step: 'pending', ...pending.show, interval: pending.interval });
     pending.lastPoll = Date.now();
     this.setKey('login:grok', pending);
     try {
       const result = await pollGrokDeviceLogin(pending, this.http);
       if (result.status === 'pending') {
         this.setKey('login:grok', { ...pending, interval: result.interval });
-        return this.send(ws, { type: 'grok_login', step: 'pending', interval: result.interval });
+        return reply({ type: 'grok_login', step: 'pending', ...pending.show, interval: result.interval });
       }
       this.setKey('login:grok', null);
       await this.credentials.set(GROK_CREDENTIAL, JSON.stringify(result.session));
       this.saveSettings({ agents: { grok: { authType: 'session', enabled: true } } });
       await this.pickModelAfterLogin('grok');
-      this.send(ws, { type: 'grok_login', step: 'done', email: result.session.email });
+      this.broadcast({ type: 'grok_login', step: 'done', email: result.session.email });
       this.addEvent(`✅ Grok läuft jetzt über dein Grok-Abo${result.session.email ? ` (${result.session.email})` : ''}.`);
       this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
     } catch (error) {
       this.setKey('login:grok', null);
-      this.send(ws, { type: 'grok_login', step: 'error', error: error.message });
+      this.broadcast({ type: 'grok_login', step: 'error', error: error.message });
     }
+  }
+
+  /** Wecker des Durable Objects: offene Grok-Anmeldung weiter nachfragen. */
+  async alarm() {
+    const pending = this.getKey('login:grok');
+    if (!pending) return;
+    await this.grokLoginPoll(null);
+    const still = this.getKey('login:grok');
+    if (still) await this.ctx.storage.setAlarm?.(Date.now() + Math.max(5, still.interval) * 1000);
   }
 
   /** Nach der Anmeldung ein Modell wählen, das das Konto wirklich hat. */

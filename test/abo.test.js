@@ -150,7 +150,9 @@ describe('Grok-Abo (Gerätecode)', () => {
     await t.say(t.ws, { type: 'grok_login_poll' });
     expect(t.fetchImpl.calls).toHaveLength(2);
     t.room.setKey('login:grok', { ...t.room.getKey('login:grok'), lastPoll: 0 });
-    await t.say(t.ws, { type: 'grok_login_poll' });
+    // Der Server-Wecker fragt selbst nach – auch ohne offene App.
+    expect(t.room.ctx.storage.alarm).toBeGreaterThan(Date.now());
+    await t.room.alarm();
     expect(t.ws.of('grok_login').at(-1).step).toBe('done');
     expect(form(t.fetchImpl.calls[2].body).grant_type).toBe('urn:ietf:params:oauth:grant-type:device_code');
     const settings = t.ws.of('settings').at(-1);
