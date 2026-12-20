@@ -40,6 +40,9 @@ struct TrioWebView: UIViewRepresentable {
         webView.backgroundColor = .trioBackground
         webView.scrollView.backgroundColor = .trioBackground
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        // Die Seite selbst scrollt nie – nur der Verlauf in ihr. Verhindert Springen mit Tastatur.
+        webView.scrollView.isScrollEnabled = false
+        webView.scrollView.bounces = false
         webView.allowsBackForwardNavigationGestures = false
         webView.allowsLinkPreview = false
         #if DEBUG

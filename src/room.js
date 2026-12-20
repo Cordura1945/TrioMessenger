@@ -301,12 +301,20 @@ export class Room extends DurableObject {
       case 'task_delete':
         this.sql.exec('DELETE FROM tasks WHERE id = ?', Number(msg.id));
         return this.broadcastTasks();
-      case 'settings':
+      case 'settings': {
+        const before = this.settings().agents;
         this.saveSettings(msg.settings || {});
+        const after = this.settings().agents;
+        for (const id of Object.keys(after)) if (before[id].authType !== after[id].authType) await this.pickModelAfterLogin(id);
         return this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
+      }
       case 'credential_set':
         if (!CREDENTIAL_NAMES.includes(msg.name)) return;
         await this.credentials.set(msg.name, msg.value);
+        if (msg.name === 'venice') {
+          const agents = this.settings().agents;
+          for (const id of Object.keys(agents)) if (agents[id].authType === 'venice') await this.pickModelAfterLogin(id);
+        }
         return this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
       case 'credential_delete':
         if (!CREDENTIAL_NAMES.includes(msg.name)) return;
@@ -473,12 +481,14 @@ export class Room extends DurableObject {
     if (still) await this.ctx.storage.setAlarm?.(Date.now() + Math.max(5, still.interval) * 1000);
   }
 
-  /** Nach der Anmeldung ein Modell wählen, das das Konto wirklich hat. */
+  /** Nach Anmeldung oder Wechsel der Anmeldeart ein Modell wählen, das es dort wirklich gibt. */
   async pickModelAfterLogin(agentId) {
     try {
       const models = await this.clientFor(agentId).client.getModels();
       const current = this.settings().agents[agentId].model;
-      if (models.length && !models.includes(current)) this.saveSettings({ agents: { [agentId]: { model: models[0] } } });
+      if (!models.length || models.includes(current)) return;
+      const pick = preferredModel(agentId, models);
+      if (pick) this.saveSettings({ agents: { [agentId]: { model: pick } } });
     } catch {
       // Modellliste nicht verfügbar – Einstellung bleibt
     }
@@ -954,6 +964,20 @@ export class Room extends DurableObject {
       }
     }
   }
+}
+
+/** Bestes passendes Modell aus einer Liste (z. B. Venice: Claude → opus vor sonnet). */
+const MODEL_PREFERENCES = {
+  claude: [/claude.*opus/i, /claude.*sonnet/i, /claude/i],
+  chatgpt: [/gpt-?6/i, /gpt-?5/i, /gpt|openai/i],
+  grok: [/grok-?4/i, /grok/i],
+};
+export function preferredModel(agentId, models) {
+  for (const pattern of MODEL_PREFERENCES[agentId] || []) {
+    const hits = models.filter((m) => pattern.test(m));
+    if (hits.length) return [...hits].sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0];
+  }
+  return models[0] || null;
 }
 
 /** Welche Regel gilt für diese Karte? 'auto' = ohne Nachfrage erlauben. */

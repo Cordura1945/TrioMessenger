@@ -25,11 +25,12 @@ export class ApiKeyAuthProvider {
    * @param {string} o.name      Name der Zugangsdaten, z. B. 'xai'
    * @param {string} [o.header]  'authorization' (Bearer) oder z. B. 'x-api-key'
    */
-  constructor({ credentials, name, header = 'authorization' }) {
+  constructor({ credentials, name, header = 'authorization', label = 'API-Key' }) {
     this.type = 'apiKey';
     this.credentials = credentials;
     this.name = name;
     this.header = header;
+    this.label = label;
   }
 
   async isConfigured() {
@@ -45,7 +46,7 @@ export class ApiKeyAuthProvider {
 
   async describe() {
     const info = await this.credentials.describe(this.name);
-    return info.set ? `API-Key (${info.hint})` : 'kein API-Key';
+    return info.set ? `${this.label} (${info.hint})` : `kein ${this.label}`;
   }
 }
 

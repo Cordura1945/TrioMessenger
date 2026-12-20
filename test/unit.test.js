@@ -132,9 +132,9 @@ describe('Registry und Anmeldung', () => {
 
   test('Grok mit Abo: Gerätecode-Provider, Responses-Client, auth.json-Format', async () => {
     const registry = createDefaultRegistry();
-    expect(registry.authTypes('xai')).toEqual(['apiKey', 'session']);
-    expect(registry.authTypes('openai')).toEqual(['apiKey', 'chatgpt']);
-    expect(registry.authTypes('anthropic')).toEqual(['apiKey']);
+    expect(registry.authTypes('xai')).toEqual(['apiKey', 'session', 'venice']);
+    expect(registry.authTypes('openai')).toEqual(['apiKey', 'chatgpt', 'venice']);
+    expect(registry.authTypes('anthropic')).toEqual(['apiKey', 'venice']);
     const authJson = { 'https://auth.x.ai::b1a00492': { key: 'tok-abc', refresh_token: 'r1', expires_at: Math.floor(Date.now() / 1000) + 7200 } };
     const fetchImpl = mockFetch({ xai: [() => responsesStream({ text: 'Abo läuft.' })] });
     const { auth, client } = registry.create({ provider: 'xai', authType: 'session', model: 'grok-4.7', credentials: memoryStore({ GROK_AUTH_JSON: JSON.stringify(authJson) }), fetchImpl });
@@ -214,5 +214,31 @@ describe('Erwähnungen', () => {
   test('zitierte Zeilen beim Antworten zählen nicht', () => {
     expect(findMentions('> ChatGPT: Ideen … @Grok, passt das?\n\n@ChatGPT bitte ohne Glitzer')).toEqual(['chatgpt']);
     expect(findMentions('@alle los')).toEqual(['chatgpt', 'grok', 'claude']);
+  });
+});
+
+describe('Grok: Werkzeug-Runde', () => {
+  test('nach einem Werkzeug kein instructions zusammen mit previous_response_id (xAI lehnt das ab)', async () => {
+    const fetchImpl = mockFetch({
+      xai: [
+        () => responsesStream({ text: 'Ich schaue nach.', tools: [{ id: 'call_g', name: 'repo_files', args: {} }], id: 'resp_g1' }),
+        () => responsesStream({ text: '79 Dateien.' }),
+      ],
+    });
+    const registry = createDefaultRegistry();
+    const { client } = registry.create({ provider: 'xai', authType: 'apiKey', model: 'grok-4.7', credentials: memoryStore({}, { xai: 'xai-k' }), fetchImpl });
+    const first = await collect(client.streamMessage({ system: 'sys', messages: [{ role: 'user', content: 'repo?' }], tools: [{ name: 'repo_files', description: 'd', schema: { type: 'object', properties: {} } }] }));
+    expect(fetchImpl.calls[0].body.instructions).toBe('sys');
+    await collect(client.streamMessage({
+      system: 'sys',
+      messages: [{ role: 'user', content: 'repo?' }, { role: 'assistant', content: first.text, toolCalls: first.toolCalls, raw: first.raw }, { role: 'tool', toolCallId: 'call_g', name: 'repo_files', content: '79 Dateien' }],
+    }));
+    expect(fetchImpl.calls[1].body.previous_response_id).toBe('resp_g1');
+    expect(fetchImpl.calls[1].body.instructions).toBeUndefined();
+    // Rolle bleibt erhalten: Anweisungen als Systemnachricht im input
+    expect(fetchImpl.calls[1].body.input).toEqual([
+      { role: 'system', content: 'sys' },
+      { type: 'function_call_output', call_id: 'call_g', output: '79 Dateien' },
+    ]);
   });
 });
