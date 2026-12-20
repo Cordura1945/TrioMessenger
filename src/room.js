@@ -4,7 +4,8 @@
 // Die KIs werden ausschließlich über ClientRegistry → AIClient angesprochen.
 // Zugangsdaten liegen zentral im CredentialStore; dieser Code liest keine Keys.
 import { DurableObject } from 'cloudflare:workers';
-import { AGENT_ORDER, AGENTS, findMentions } from './agents.js';
+import { AGENT_ORDER, AGENTS, agentName, findMentions, mentionAliases } from './agents.js';
+import { prettyModelName } from './ai/venice.js';
 import { PROVIDER_INFO, createDefaultRegistry } from './ai/registry.js';
 import { CREDENTIAL_NAMES, CredentialStore } from './auth/credentials.js';
 import { GROK_CREDENTIAL, pollGrokDeviceLogin, startGrokDeviceLogin } from './auth/grok-session.js';
@@ -46,7 +47,7 @@ export const DEFAULT_SETTINGS = {
   maxTokens: 4096,
   approvals: DEFAULT_APPROVALS,
   agents: Object.fromEntries(
-    Object.values(AGENTS).map((a) => [a.id, { enabled: true, model: a.defaultModel, role: a.role, authType: 'apiKey' }]),
+    Object.values(AGENTS).map((a) => [a.id, { enabled: a.id !== 'venice', model: a.defaultModel, role: a.role, authType: 'apiKey', ...(a.dynamicName ? { name: a.name } : {}) }]),
   ),
 };
 
@@ -306,6 +307,7 @@ export class Room extends DurableObject {
         this.saveSettings(msg.settings || {});
         const after = this.settings().agents;
         for (const id of Object.keys(after)) if (before[id].authType !== after[id].authType) await this.pickModelAfterLogin(id);
+        if (after.venice && (before.venice.model !== after.venice.model || (!before.venice.enabled && after.venice.enabled))) await this.updateVeniceMember();
         return this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
       }
       case 'credential_set':
@@ -313,7 +315,8 @@ export class Room extends DurableObject {
         await this.credentials.set(msg.name, msg.value);
         if (msg.name === 'venice') {
           const agents = this.settings().agents;
-          for (const id of Object.keys(agents)) if (agents[id].authType === 'venice') await this.pickModelAfterLogin(id);
+          for (const id of Object.keys(agents)) if (agents[id].authType === 'venice' && id !== 'venice') await this.pickModelAfterLogin(id);
+          await this.updateVeniceMember();
         }
         return this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
       case 'credential_delete':
@@ -481,6 +484,35 @@ export class Room extends DurableObject {
     if (still) await this.ctx.storage.setAlarm?.(Date.now() + Math.max(5, still.interval) * 1000);
   }
 
+  /**
+   * Venice-Mitglied: Modell prüfen (ohne Modell: Venice-Standard nehmen), Namen im Chat und
+   * Werkzeug-Fähigkeit aus dem Katalog übernehmen.
+   */
+  async updateVeniceMember() {
+    const config = this.settings().agents.venice;
+    if (!config) return;
+    let info = this.veniceModels && Date.now() - this.veniceModelsAt < 10 * 60_000 ? this.veniceModels : [];
+    if (!info.length) {
+      try {
+        const { client } = this.clientFor('venice');
+        info = (await client.getModelInfo?.()) || [];
+        this.veniceModels = info;
+        this.veniceModelsAt = Date.now();
+      } catch {
+        // ohne Key oder Netz: Name aus der Modell-ID
+      }
+    }
+    let model = info.find((m) => m.id === config.model);
+    if (!model && info.length) model = info.find((m) => m.traits.includes('default') && m.functions) || info.find((m) => m.functions) || info[0];
+    const id = model?.id || config.model;
+    if (!id) return;
+    const keepName = !model && id === config.model && config.name && config.name !== AGENTS.venice.name;
+    this.saveSettings({ agents: { venice: { model: id, name: keepName ? config.name : model?.name || prettyModelName(id) } } });
+    const next = this.settings();
+    next.agents.venice.noTools = model ? !model.functions : false;
+    this.sql.exec("INSERT INTO settings (key, value) VALUES ('main', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify(next));
+  }
+
   /** Nach Anmeldung oder Wechsel der Anmeldeart ein Modell wählen, das es dort wirklich gibt. */
   async pickModelAfterLogin(agentId) {
     try {
@@ -499,6 +531,12 @@ export class Room extends DurableObject {
     if (!agent) return;
     try {
       const { client } = this.clientFor(agentId);
+      if (client.getModelInfo) {
+        const info = await client.getModelInfo();
+        this.veniceModels = info;
+        this.veniceModelsAt = Date.now();
+        return this.send(ws, { type: 'models', agent: agentId, models: info.map((m) => m.id), info });
+      }
       const models = await client.getModels();
       this.send(ws, { type: 'models', agent: agentId, models });
     } catch (error) {
@@ -513,7 +551,7 @@ export class Room extends DurableObject {
     this.addMessage('mensch', text, 'chat', files);
     const settings = this.settings();
     const enabled = AGENT_ORDER.filter((id) => settings.agents[id]?.enabled);
-    let targets = findMentions(text).filter((id) => enabled.includes(id));
+    let targets = findMentions(text, mentionAliases(settings)).filter((id) => enabled.includes(id));
     if (!targets.length) {
       targets = settings.responders === 'alle' ? enabled : enabled.filter((id) => id === settings.responders);
     }
@@ -627,8 +665,8 @@ export class Room extends DurableObject {
 
   /** Lässt ein KI-Mitglied antworten. Gibt zurück, wer danach dran sein soll. */
   async runAgent(agentId) {
-    const agent = AGENTS[agentId];
     const settings = this.settings();
+    const agent = { ...AGENTS[agentId], name: agentName(agentId, settings) };
     const handoffs = new Set();
     this.abort = new AbortController();
     const signal = this.abort.signal;
@@ -646,7 +684,7 @@ export class Room extends DurableObject {
       policy: { githubRepo: github?.repo, currency: 'USD' },
       ttlMs: APPROVAL_TTL_MS,
     });
-    const tools = hub.list(agentId);
+    const tools = settings.agents[agentId].noTools ? [] : hub.list(agentId);
     const toolContext = {
       agentId,
       signal,
@@ -688,7 +726,7 @@ export class Room extends DurableObject {
             const now = Date.now();
             if (now - lastDraft > DRAFT_INTERVAL_MS) {
               lastDraft = now;
-              this.broadcast({ type: 'draft', agent: agentId, text: cleanReply([...segments, current].join('\n\n'), agentId) });
+              this.broadcast({ type: 'draft', agent: agentId, text: cleanReply([...segments, current].join('\n\n'), agentId, agent.name) });
             }
           } else if (event.type === 'done') {
             response = event.response;
@@ -730,7 +768,7 @@ export class Room extends DurableObject {
       return new Set();
     }
 
-    const text = cleanReply(segments.join('\n\n'), agentId);
+    const text = cleanReply(segments.join('\n\n'), agentId, agent.name);
     this.broadcast({ type: 'draft', agent: agentId, text: '' });
     if (!outFiles.length && !text) {
       this.addEvent(`⚠️ ${agent.name} hat eine leere Antwort geschickt. Schreib einfach noch einmal.`, 'error');
@@ -739,7 +777,7 @@ export class Room extends DurableObject {
     if (!outFiles.length && text.replace(PASS_TOKEN, '').trim() === '') return handoffs;
 
     this.addMessage(agentId, text.replace(PASS_TOKEN, '').trim(), 'chat', outFiles);
-    for (const id of findMentions(text)) handoffs.add(id);
+    for (const id of findMentions(text, mentionAliases(settings))) handoffs.add(id);
     handoffs.delete(agentId);
     return handoffs;
   }
@@ -895,6 +933,7 @@ export class Room extends DurableObject {
         const a = { ...current.agents[id] };
         if (typeof p.enabled === 'boolean') a.enabled = p.enabled;
         if (typeof p.model === 'string' && p.model.trim()) a.model = p.model.trim().slice(0, 100);
+        if (AGENTS[id].dynamicName && typeof p.name === 'string' && p.name.trim()) a.name = p.name.trim().slice(0, 40);
         if (typeof p.role === 'string') a.role = p.role.slice(0, 600) || AGENTS[id].role;
         if (typeof p.authType === 'string' && this.registry.authTypes(AGENTS[id].provider).includes(p.authType)) a.authType = p.authType;
         next.agents[id] = a;
@@ -916,9 +955,10 @@ export class Room extends DurableObject {
       const { auth } = this.clientFor(a.id);
       agents[a.id] = {
         id: a.id,
-        name: a.name,
+        name: agentName(a.id, settings),
+        dynamicName: Boolean(a.dynamicName),
         provider: a.provider,
-        providerLabel: PROVIDER_INFO[a.provider].label,
+        providerLabel: PROVIDER_INFO[a.provider]?.label || a.provider,
         keyHint: PROVIDER_INFO[a.provider].keyHint,
         keyUrl: PROVIDER_INFO[a.provider].keyUrl,
         authTypes: this.registry.authTypes(a.provider),
@@ -940,7 +980,7 @@ export class Room extends DurableObject {
 
   displayName(id) {
     if (id === 'mensch') return this.settings().userName || 'dich';
-    return AGENTS[id]?.name || id;
+    return agentName(id, this.settings());
   }
 
   // ---------------------------------------------------------------- Senden
@@ -1001,6 +1041,7 @@ function publicCard(card) {
     id: card.id,
     agentId: card.agentId,
     who: AGENTS[card.agentId]?.name || card.agentId,
+    whoId: card.agentId,
     name: card.name,
     text: String(card.text || card.name).slice(0, 300),
     target: card.target || null,

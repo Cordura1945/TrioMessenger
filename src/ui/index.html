@@ -20,7 +20,7 @@
   --me:#43479c;--me-ink:#f3f3ff;--me-meta:#c9cbffa8;--accent:#a7b0ff;--accent-ink:#14162a;--link:#b7b9ff;
   --danger:#ff8a8a;--danger-bg:#2a1b20;--danger-line:#5a2e35;--ok:#5fd4b0;--ok-line:#24534a;--ok-bg:#2a5a4f;--warn:#ffd27a;--warn-line:#5d4b23;
   --code-bg:#0b0d12;--shadow:none;--backdrop:#05070bcc;
-  --claude:#ef9a74;--claude-bg:#3b2a24;--chatgpt:#5fd4b0;--chatgpt-bg:#18362f;--grok:#a7b0ff;--grok-bg:#252a47;
+  --claude:#ef9a74;--claude-bg:#3b2a24;--chatgpt:#5fd4b0;--chatgpt-bg:#18362f;--grok:#a7b0ff;--grok-bg:#252a47;--venice:#f2c14e;--venice-bg:#3a2f14;
   --app-h:100dvh;
   font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Inter,sans-serif;
 }
@@ -29,7 +29,7 @@
   --me:#dcdfff;--me-ink:#191b33;--me-meta:#5b5f8a;--accent:#5b62d6;--accent-ink:#ffffff;--link:#4a50c4;
   --danger:#c83b3b;--danger-bg:#fdeaea;--danger-line:#f1c2c2;--ok:#16956f;--ok-line:#a8decd;--ok-bg:#cdeee3;--warn:#a66b00;--warn-line:#ecd29a;
   --code-bg:#f3f4f8;--shadow:0 1px 1.5px rgba(20,22,40,.1);--backdrop:#1a1c2466;
-  --claude:#c45a32;--claude-bg:#fbe3d8;--chatgpt:#138a67;--chatgpt-bg:#d3f1e7;--grok:#4f57cc;--grok-bg:#e2e4ff;
+  --claude:#c45a32;--claude-bg:#fbe3d8;--chatgpt:#138a67;--chatgpt-bg:#d3f1e7;--grok:#4f57cc;--grok-bg:#e2e4ff;--venice:#9a6a00;--venice-bg:#fbefd2;
 }}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bar);color:var(--text);-webkit-text-size-adjust:100%;position:fixed;inset:0;overflow:hidden}
@@ -300,6 +300,7 @@ const COLORS = {
   claude: { fg: 'var(--claude)', bg: 'var(--claude-bg)', icon: '✳' },
   chatgpt: { fg: 'var(--chatgpt)', bg: 'var(--chatgpt-bg)', icon: '◇' },
   grok: { fg: 'var(--grok)', bg: 'var(--grok-bg)', icon: '✦' },
+  venice: { fg: 'var(--venice)', bg: 'var(--venice-bg)', icon: '▲' },
 };
 const OTHER = { fg: 'var(--accent)', bg: 'var(--panel2)', icon: '•' };
 const STATUS_LABEL = { offen: 'offen', in_arbeit: 'in Arbeit', erledigt: 'erledigt' };
@@ -321,6 +322,15 @@ function save(key, value) { try { value == null ? localStorage.removeItem(key) :
 function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function time(ts) { return new Date(ts).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }); }
 function agentName(id) { return id === 'mensch' ? (state.settings?.userName || 'Du') : state.agents[id]?.name || id; }
+/** Wort für @-Erwähnungen: „GLM 5.1“ → „GLM“, sonst der Name. */
+function mentionWord(id) {
+  const name = state.agents[id]?.name || id;
+  return state.agents[id]?.dynamicName ? (name.match(/[A-Za-zÄÖÜäöüß]+/)?.[0] || 'Venice') : name;
+}
+function agentByWord(word) {
+  const w = String(word).toLowerCase();
+  return Object.keys(state.agents).find((k) => state.agents[k].name.toLowerCase() === w || mentionWord(k).toLowerCase() === w || k === w) || null;
+}
 function native(message) { try { window.TRIO_NATIVE?.post(message); } catch {} }
 function dayLabel(ts) {
   const d = new Date(ts), today = new Date(), yesterday = new Date();
@@ -337,7 +347,7 @@ function inline(text) {
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
   s = s.replace(/(https?:\/\/[^\s<]+[^\s<.,;:!?)])/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
   s = s.replace(/(^|[\s(])@([A-Za-zÄÖÜäöüß]+)/g, (m, pre, name) => {
-    const id = Object.keys(state.agents).find((k) => state.agents[k].name.toLowerCase() === name.toLowerCase());
+    const id = agentByWord(name);
     const color = id ? COLORS[id].fg : 'var(--link)';
     return `${pre}<span class="mention" style="color:${color}">@${name}</span>`;
   });
@@ -443,7 +453,9 @@ function onMessage(m) {
     case 'typing': state.typing = m.agent; renderHeader(); return renderList(false);
     case 'busy': state.busy = m.busy; if (!m.busy) { state.drafts = {}; state.activity = {}; } renderHeader(); updateSend(); return renderList(false);
     case 'tasks': state.tasks = m.tasks; return renderTasks();
-    case 'settings': applySettings(m); renderHeader(); renderChips(); updatePlaceholder(); if (!$('settingsSheet').hidden) renderSettings(); return;
+    case 'settings':
+      applySettings(m); renderHeader(); renderChips(); updatePlaceholder();
+      if (state.credentials?.venice?.set && !state.models.venice && !$('settingsSheet').hidden) { state.models.venice = { models: [] }; send({ type: 'models', agent: 'venice' }); } if (!$('settingsSheet').hidden) renderSettings(); return;
     case 'models': state.models[m.agent] = m; return renderSettings();
     case 'cleared': state.messages = []; return renderList(true);
     case 'error': return banner(m.text, true);
@@ -482,7 +494,7 @@ function renderAll() { renderHeader(); renderChips(); updatePlaceholder(); updat
 function renderChips() {
   const enabled = state.order.filter((id) => state.settings?.agents[id]?.enabled);
   $('chips').innerHTML = [
-    ...enabled.map((id) => `<button class="chip" type="button" data-mention="${esc(state.agents[id].name)}" style="color:${COLORS[id].fg}">@${esc(state.agents[id].name)}</button>`),
+    ...enabled.map((id) => `<button class="chip" type="button" data-mention="${esc(mentionWord(id))}" style="color:${(COLORS[id] || OTHER).fg}">@${esc(mentionWord(id))}</button>`),
     '<button class="chip" type="button" data-mention="alle">@alle</button>',
   ].join('');
 }
@@ -770,7 +782,7 @@ function updateMentions() {
   const q = mentionQuery();
   if (!q || !state.settings) return hideMentions();
   const options = [
-    ...state.order.filter((id) => state.settings.agents[id]?.enabled).map((id) => ({ id, name: state.agents[id].name, note: state.agents[id].ready ? '' : 'kein Zugang' })),
+    ...state.order.filter((id) => state.settings.agents[id]?.enabled).map((id) => ({ id, name: mentionWord(id), note: state.agents[id].ready ? (state.agents[id].dynamicName ? 'über Venice' : '') : 'kein Zugang' })),
     { id: 'alle', name: 'alle', note: 'alle KIs' },
   ].filter((o) => o.name.toLowerCase().startsWith(q.query));
   if (!options.length) return hideMentions();
@@ -834,7 +846,11 @@ document.querySelectorAll('.sheet').forEach((sheet) => {
 });
 $('openTasks').onclick = () => { renderTasks(); openSheet('tasksSheet'); };
 $('openSettings').onclick = openSettings;
-function openSettings() { renderSettings(); openSheet('settingsSheet'); }
+function openSettings() {
+  renderSettings();
+  openSheet('settingsSheet');
+  if (state.credentials?.venice?.set && !state.models.venice) send({ type: 'models', agent: 'venice' });
+}
 
 // ---------- Aufgaben
 function assigneeOptions(selected) {
@@ -1005,10 +1021,13 @@ function renderSettings() {
       <div class="switch"><span>Im Chat aktiv</span><input type="checkbox" data-agent="${id}" data-field="enabled" ${cfg.enabled ? 'checked' : ''} aria-label="${esc(a.name)} aktiv"></div>
       ${authSelect}
       ${cred}
-      <label class="lbl">Modell</label>
-      <div class="inline"><input class="field" data-agent="${id}" data-field="model" value="${esc(cfg.model)}" list="models-${id}" autocapitalize="off" spellcheck="false"><button class="secondary" data-models="${id}">Liste laden</button></div>
+      <label class="lbl">Modell${a.dynamicName ? ' <small>(der Name im Chat passt sich an)</small>' : ''}</label>
+      ${a.dynamicName && models?.info?.length
+        ? `<div class="inline"><select class="field" data-agent="${id}" data-field="model">${(models.info.some((m) => m.id === cfg.model) ? [] : [{ id: cfg.model, name: cfg.model || '– bitte wählen –', functions: true }]).concat(models.info).map((m) => `<option value="${esc(m.id)}" ${m.id === cfg.model ? 'selected' : ''}>${esc(m.name)}${m.privacy === 'private' ? ' · privat' : ''}${m.functions ? '' : ' · ohne Werkzeuge'}</option>`).join('')}</select><button class="secondary" data-models="${id}">Neu laden</button></div>
+           <div class="hint">${models.info.length} Modelle bei Venice. „privat“: Venice speichert nichts. „ohne Werkzeuge“: kann keine Aufgaben anlegen oder ins Repo schauen.</div>`
+        : `<div class="inline"><input class="field" data-agent="${id}" data-field="model" value="${esc(cfg.model)}" list="models-${id}" autocapitalize="off" spellcheck="false"><button class="secondary" data-models="${id}">Liste laden</button></div>`}
       <datalist id="models-${id}">${(models?.models || []).map((m) => `<option value="${esc(m)}">`).join('')}</datalist>
-      ${models?.error ? `<div class="hint danger">${esc(models.error)}</div>` : models?.models?.length ? `<div class="hint">${models.models.length} Modelle gefunden – tipp ins Feld, um zu wählen.</div>` : ''}
+      ${models?.error ? `<div class="hint danger">${esc(models.error)}</div>` : models?.models?.length && !(a.dynamicName && models.info) ? `<div class="hint">${models.models.length} Modelle gefunden – tipp ins Feld, um zu wählen.</div>` : ''}
       <label class="lbl">Rolle im Team</label>
       <textarea class="field" data-agent="${id}" data-field="role" rows="2">${esc(cfg.role)}</textarea>
     </div>`;

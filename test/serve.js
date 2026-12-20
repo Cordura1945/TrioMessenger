@@ -2,13 +2,21 @@
 // Aufruf: bun test/serve.js [port]
 import { iconPng } from '../src/icon.js';
 import { UI_HTML } from '../src/ui.generated.js';
-import { anthropicStream, makeRoom, mockFetch, responsesStream } from './harness.js';
+import { anthropicStream, makeRoom, mockFetch, openaiStream, responsesStream } from './harness.js';
 
 const port = Number(process.argv[2] || 8787);
 const d = 25; // ms pro Textstück → sichtbares Streaming
 
 const repeat = (fn) => Array.from({ length: 50 }, () => fn);
+const veniceCatalog = {
+  data: [
+    { id: 'zai-org-glm-5-1', model_spec: { name: 'GLM 5.1', traits: ['default'], privacy: 'private', capabilities: { supportsFunctionCalling: true } } },
+    { id: 'qwen3-235b', model_spec: { name: 'Qwen 3 235B', privacy: 'private', capabilities: { supportsFunctionCalling: true } } },
+    { id: 'llama-3.2-3b', model_spec: { name: 'Llama 3.2 3B', traits: ['fastest'], privacy: 'private', capabilities: { supportsFunctionCalling: false } } },
+  ],
+};
 const fetchImpl = mockFetch({
+  'api.venice.ai': ({ url }) => (url.endsWith('/models') ? Response.json(veniceCatalog) : openaiStream({ delayMs: d, text: 'Hier ist die Venice-Stimme mit einer dritten Idee: ein Sternbild zum Nachzeichnen.' })),
   anthropic: [
     () => anthropicStream({ delayMs: d, text: 'Gute Idee! Ich plane den **Sternen-Button** so: ein großer Knopf unten rechts, der den Nachthimmel einschaltet. Die Motive soll ChatGPT liefern.', tools: [{ id: 'tu1', name: 'task_create', args: { title: 'Drei kindgerechte Sternenmotive entwerfen', assignee: 'chatgpt' } }] }),
     () => anthropicStream({ delayMs: d, text: '@ChatGPT, kannst du die Motive übernehmen? Ich baue danach den Code:\n\n```swift\nButton(action: toggleSky) {\n  Image(systemName: "sparkles")\n}\n```' }),

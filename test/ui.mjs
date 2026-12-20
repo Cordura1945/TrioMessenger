@@ -25,6 +25,17 @@ for (const [name, value] of [['anthropic', 'sk-ant-test-1111'], ['openai', 'sk-t
 await page.fill('[data-key="userName"]', 'Florian');
 await page.locator('[data-key="userName"]').blur();
 await page.waitForTimeout(300);
+// Venice als viertes Mitglied: Key, einschalten, Modell aus der Liste → Name im Chat
+await page.fill('[data-cred-input="venice"]', 'venice-test-4444');
+await page.click('[data-cred-save="venice"]');
+await page.waitForFunction(() => document.querySelector('[data-cred-save="venice"]')?.closest('.card')?.querySelector('.pill.ok'));
+await page.check('[data-agent="venice"][data-field="enabled"]');
+await page.waitForSelector('select[data-agent="venice"][data-field="model"]', { timeout: 10000 });
+await page.selectOption('select[data-agent="venice"][data-field="model"]', 'qwen3-235b');
+await page.waitForFunction(() => document.getElementById('subtitle').textContent.includes('Qwen 3 235B'));
+await page.locator('select[data-agent="venice"][data-field="model"]').scrollIntoViewIfNeeded();
+await page.screenshot({ path: `${out}/2b_venice.png` });
+
 // Freigabe-Politik: Aufgaben sollen hier einmal nachfragen
 await page.selectOption('[data-approval="tasks"]', 'ask');
 await page.waitForTimeout(300);
@@ -106,6 +117,7 @@ const info = await page.evaluate(() => ({
   cards: [...document.querySelectorAll('.bubble .filecard b')].map((b) => b.textContent),
   events: [...document.querySelectorAll('.event')].map((e) => e.textContent),
   subtitle: document.getElementById('subtitle').textContent,
+  chips: [...document.querySelectorAll('#chips .chip')].map((c) => c.textContent),
 }));
 console.log(JSON.stringify(info, null, 1));
 await page.reload();
