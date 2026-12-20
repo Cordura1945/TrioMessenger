@@ -20,7 +20,7 @@
   --me:#43479c;--me-ink:#f3f3ff;--me-meta:#c9cbffa8;--accent:#a7b0ff;--accent-ink:#14162a;--link:#b7b9ff;
   --danger:#ff8a8a;--danger-bg:#2a1b20;--danger-line:#5a2e35;--ok:#5fd4b0;--ok-line:#24534a;--ok-bg:#2a5a4f;--warn:#ffd27a;--warn-line:#5d4b23;
   --code-bg:#0b0d12;--shadow:none;--backdrop:#05070bcc;
-  --claude:#ef9a74;--claude-bg:#3b2a24;--chatgpt:#5fd4b0;--chatgpt-bg:#18362f;--grok:#a7b0ff;--grok-bg:#252a47;--venice:#f2c14e;--venice-bg:#3a2f14;
+  --claude:#ef9a74;--claude-bg:#3b2a24;--chatgpt:#5fd4b0;--chatgpt-bg:#18362f;--grok:#a7b0ff;--grok-bg:#252a47;--venice:#f2c14e;--venice-bg:#3a2f14;--venice2:#f08cc0;--venice2-bg:#3d2132;--venice3:#7cc7f5;--venice3-bg:#18303f;--venice4:#b6e36b;--venice4-bg:#28361a;
   --app-h:100dvh;
   font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Inter,sans-serif;
 }
@@ -29,7 +29,7 @@
   --me:#dcdfff;--me-ink:#191b33;--me-meta:#5b5f8a;--accent:#5b62d6;--accent-ink:#ffffff;--link:#4a50c4;
   --danger:#c83b3b;--danger-bg:#fdeaea;--danger-line:#f1c2c2;--ok:#16956f;--ok-line:#a8decd;--ok-bg:#cdeee3;--warn:#a66b00;--warn-line:#ecd29a;
   --code-bg:#f3f4f8;--shadow:0 1px 1.5px rgba(20,22,40,.1);--backdrop:#1a1c2466;
-  --claude:#c45a32;--claude-bg:#fbe3d8;--chatgpt:#138a67;--chatgpt-bg:#d3f1e7;--grok:#4f57cc;--grok-bg:#e2e4ff;--venice:#9a6a00;--venice-bg:#fbefd2;
+  --claude:#c45a32;--claude-bg:#fbe3d8;--chatgpt:#138a67;--chatgpt-bg:#d3f1e7;--grok:#4f57cc;--grok-bg:#e2e4ff;--venice:#9a6a00;--venice-bg:#fbefd2;--venice2:#b8336f;--venice2-bg:#fbe0ec;--venice3:#1f6f9f;--venice3-bg:#dcedf8;--venice4:#4f7a12;--venice4-bg:#e6f3d2;
 }}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bar);color:var(--text);-webkit-text-size-adjust:100%;position:fixed;inset:0;overflow:hidden}
@@ -309,7 +309,7 @@ table.usage td:first-child,table.usage th:first-child{text-align:left}
           <input class="field" id="chatName" maxlength="40" placeholder="z. B. Design mit ChatGPT">
           <label class="lbl">Wer ist dabei?</label>
           <div id="chatMembers"></div>
-          <div class="hint">KIs, die du hier abwählst, lesen und schreiben in diesem Chat nicht mehr mit. In den anderen Chats bleiben sie.</div>
+          <div class="hint">KIs, die du hier abwählst, lesen und schreiben in diesem Chat nicht mehr mit. In den anderen Chats bleiben sie. Weitere Venice-Modelle (z. B. DeepSeek, Qwen) fügst du in den Einstellungen bei Venice hinzu.</div>
         </div>
         <button class="primary" id="chatSave" style="width:100%">Chat anlegen</button>
         <button class="secondary danger" id="chatDelete" style="width:100%;margin-top:10px" hidden>Chat löschen</button>
@@ -333,7 +333,12 @@ const COLORS = {
   chatgpt: { fg: 'var(--chatgpt)', bg: 'var(--chatgpt-bg)', icon: '◇' },
   grok: { fg: 'var(--grok)', bg: 'var(--grok-bg)', icon: '✦' },
   venice: { fg: 'var(--venice)', bg: 'var(--venice-bg)', icon: '▲' },
+  venice2: { fg: 'var(--venice2)', bg: 'var(--venice2-bg)', icon: '◆' },
+  venice3: { fg: 'var(--venice3)', bg: 'var(--venice3-bg)', icon: '●' },
+  venice4: { fg: 'var(--venice4)', bg: 'var(--venice4-bg)', icon: '■' },
 };
+/** Weitere Venice-Plätze (2–4) erscheinen nur, wenn sie eingeschaltet sind. */
+function visibleAgent(id) { return !(state.agents[id]?.slot > 1) || state.settings?.agents[id]?.enabled; }
 const OTHER = { fg: 'var(--accent)', bg: 'var(--panel2)', icon: '•' };
 const STATUS_LABEL = { offen: 'offen', in_arbeit: 'in Arbeit', erledigt: 'erledigt' };
 const NEXT_STATUS = { offen: 'in_arbeit', in_arbeit: 'erledigt', erledigt: 'offen' };
@@ -368,8 +373,10 @@ function time(ts) { return new Date(ts).toLocaleTimeString('de-DE', { hour: '2-d
 function agentName(id) { return id === 'mensch' ? (state.settings?.userName || 'Du') : state.agents[id]?.name || id; }
 /** Wort für @-Erwähnungen: „GLM 5.1“ → „GLM“, sonst der Name. */
 function mentionWord(id) {
-  const name = state.agents[id]?.name || id;
-  return state.agents[id]?.dynamicName ? (name.match(/[A-Za-zÄÖÜäöüß]+/)?.[0] || 'Venice') : name;
+  const a = state.agents[id];
+  if (a?.mention) return a.mention;
+  const name = a?.name || id;
+  return a?.dynamicName ? (name.match(/[A-Za-zÄÖÜäöüß]+/)?.[0] || 'Venice') : name;
 }
 function agentByWord(word) {
   const w = String(word).toLowerCase();
@@ -607,7 +614,7 @@ function openChatSheet(id) {
   $('chatSave').textContent = chat ? 'Speichern' : 'Chat anlegen';
   $('chatDelete').hidden = !chat || state.chats.length <= 1;
   const members = chat ? chat.members : state.order.filter((aid) => state.settings?.agents[aid]?.enabled);
-  $('chatMembers').innerHTML = state.order.map((aid) => {
+  $('chatMembers').innerHTML = state.order.filter(visibleAgent).map((aid) => {
     const a = state.agents[aid];
     const c = COLORS[aid] || OTHER;
     const off = !state.settings?.agents[aid]?.enabled;
@@ -1148,35 +1155,42 @@ function renderSettings() {
   const typed = {};
   document.querySelectorAll('[data-cred-input]').forEach((el) => { if (el.value) typed[el.dataset.credInput] = el.value; });
   const callbackTyped = document.getElementById('chatgptCallback')?.value;
-  const agentCards = state.order.map((id) => {
-    const a = state.agents[id], cfg = s.agents[id], c = COLORS[id];
-    const models = state.models[id];
+  const freeSlot = state.order.find((id) => state.agents[id].slot > 1 && !s.agents[id].enabled);
+  const lastVenice = [...state.order].reverse().find((id) => state.agents[id].dynamicName && visibleAgent(id));
+  const agentCards = state.order.filter(visibleAgent).map((id) => {
+    const a = state.agents[id], cfg = s.agents[id], c = COLORS[id] || OTHER;
+    const models = state.models[a.dynamicName ? 'venice' : id];
+    const extra = a.slot > 1;
+    const addVenice = id === lastVenice && freeSlot && state.credentials?.venice?.set
+      ? `<button class="secondary" data-add-venice="${freeSlot}" style="width:100%;margin-top:10px">＋ Weiteres Venice-Modell in diesen Chat</button>` : '';
     const authSelect = a.authTypes.length > 1
       ? `<label class="lbl">Anmeldung</label><select class="field" data-agent="${id}" data-field="authType">${a.authTypes.map((t) => `<option value="${t}" ${cfg.authType === t ? 'selected' : ''}>${AUTH_LABELS[t] || t}</option>`).join('')}</select>`
       : '';
-    const cred = cfg.authType === 'chatgpt' ? chatgptBlock(a)
+    const cred = extra ? '<div class="hint">Nutzt deinen Venice-Key von oben.</div>'
+      : cfg.authType === 'chatgpt' ? chatgptBlock(a)
       : cfg.authType === 'session' ? grokBlock(a)
       : cfg.authType === 'venice' ? credentialBlock('venice', 'Venice-API-Key (gilt für alle drei)', 'Venice-Key einfügen', 'https://venice.ai/settings/api', false) +
         '<div class="hint">Über Venice laufen Text und Werkzeuge wie Aufgaben und GitHub. Claudes Skills und Code-Sandbox sowie ChatGPTs Bilder gibt es dort nicht – dafür „API-Key“ oder das Abo wählen.</div>'
       : credentialBlock(a.provider, 'API-Key', a.keyHint, a.keyUrl, false);
     return `<div class="card">
       <h3><span class="avatar" style="width:28px;height:28px;font-size:13px;background:${c.bg};color:${c.fg}">${c.icon}</span>${esc(a.name)} <small>${esc(a.providerLabel)} · ${esc(a.authStatus)}</small></h3>
-      <div class="switch"><span>Im Chat aktiv</span><input type="checkbox" data-agent="${id}" data-field="enabled" ${cfg.enabled ? 'checked' : ''} aria-label="${esc(a.name)} aktiv"></div>
-      ${authSelect}
+      ${extra ? `<button class="secondary danger" data-remove-venice="${id}">Entfernen</button>` : `<div class="switch"><span>Im Chat aktiv</span><input type="checkbox" data-agent="${id}" data-field="enabled" ${cfg.enabled ? 'checked' : ''} aria-label="${esc(a.name)} aktiv"></div>`}
+      ${extra ? '' : authSelect}
       ${cred}
       <label class="lbl">Modell${a.dynamicName ? ' <small>(der Name im Chat passt sich an)</small>' : ''}</label>
       ${a.dynamicName && models?.info?.length
-        ? `<div class="inline"><select class="field" data-agent="${id}" data-field="model">${(models.info.some((m) => m.id === cfg.model) ? [] : [{ id: cfg.model, name: cfg.model || '– bitte wählen –', functions: true }]).concat(models.info).map((m) => `<option value="${esc(m.id)}" ${m.id === cfg.model ? 'selected' : ''}>${esc(m.name)}${m.privacy === 'private' ? ' · privat' : ''}${m.functions ? '' : ' · ohne Werkzeuge'}</option>`).join('')}</select><button class="secondary" data-models="${id}">Neu laden</button></div>
-           <div class="hint">${models.info.length} Modelle bei Venice. „privat“: Venice speichert nichts. „ohne Werkzeuge“: kann keine Aufgaben anlegen oder ins Repo schauen.</div>`
+        ? `<div class="inline"><select class="field" data-agent="${id}" data-field="model">${(models.info.some((m) => m.id === cfg.model) ? [] : [{ id: cfg.model, name: cfg.model || '– bitte wählen –', functions: true }]).concat(models.info).map((m) => `<option value="${esc(m.id)}" ${m.id === cfg.model ? 'selected' : ''}>${esc(m.name)}${m.privacy === 'private' ? ' · privat' : ''}${m.vision ? ' · sieht Bilder' : ''}${m.functions ? '' : ' · Werkzeuge angelernt'}</option>`).join('')}</select><button class="secondary" data-models="venice">Neu laden</button></div>
+           ${extra ? '' : `<div class="hint">${models.info.length} Modelle bei Venice. Alle bekommen Websuche, Bilder erzeugen, Aufgaben und GitHub. „privat“: Venice speichert nichts. „angelernt“: Das Modell kann kein Function Calling und lernt die Werkzeuge über eine Anleitung.</div>`}`
         : `<div class="inline"><input class="field" data-agent="${id}" data-field="model" value="${esc(cfg.model)}" list="models-${id}" autocapitalize="off" spellcheck="false"><button class="secondary" data-models="${id}">Liste laden</button></div>`}
       <datalist id="models-${id}">${(models?.models || []).map((m) => `<option value="${esc(m)}">`).join('')}</datalist>
       ${models?.error ? `<div class="hint danger">${esc(models.error)}</div>` : models?.models?.length && !(a.dynamicName && models.info) ? `<div class="hint">${models.models.length} Modelle gefunden – tipp ins Feld, um zu wählen.</div>` : ''}
       <label class="lbl">Rolle im Team</label>
       <textarea class="field" data-agent="${id}" data-field="role" rows="2">${esc(cfg.role)}</textarea>
+      ${addVenice}
     </div>`;
   }).join('');
 
-  const usageRows = state.order.map((id) => {
+  const usageRows = state.order.filter(visibleAgent).map((id) => {
     const u = state.usage[id] || { today: {}, month: {} };
     const k = (n) => n ? (n / 1000).toFixed(n < 10000 ? 1 : 0) + 'k' : '0';
     return `<tr><td>${esc(state.agents[id].name)}</td><td>${k(u.today.input)} / ${k(u.today.output)}</td><td>${k(u.month.input)} / ${k(u.month.output)}</td></tr>`;
@@ -1195,7 +1209,7 @@ function renderSettings() {
     </div>
     <div class="card"><h3>Ablauf</h3>
       <label class="lbl">Wer antwortet, wenn du niemanden mit @ ansprichst?</label>
-      <select class="field" data-key="responders"><option value="alle" ${s.responders === 'alle' ? 'selected' : ''}>Alle</option>${state.order.map((id) => `<option value="${id}" ${s.responders === id ? 'selected' : ''}>${esc(state.agents[id].name)}</option>`).join('')}</select>
+      <select class="field" data-key="responders"><option value="alle" ${s.responders === 'alle' ? 'selected' : ''}>Alle</option>${state.order.filter(visibleAgent).map((id) => `<option value="${id}" ${s.responders === id ? 'selected' : ''}>${esc(state.agents[id].name)}</option>`).join('')}</select>
       <label class="lbl">Höchstens so viele KI-Antworten am Stück</label><input class="field" type="number" min="1" max="20" data-key="maxTurns" data-number value="${s.maxTurns}">
       <label class="lbl">Höchstlänge einer Antwort (Tokens)</label><input class="field" type="number" min="256" max="32000" step="256" data-key="maxTokens" data-number value="${s.maxTokens}">
       <div class="hint">Das Limit schützt vor endlosen Diskussionen und hohen Kosten. Während die KIs schreiben, wird der Senden-Knopf zum Stopp-Knopf.</div>
@@ -1227,7 +1241,7 @@ $('settingsBody').addEventListener('change', (e) => {
     send({ type: 'settings', settings: { approvals: { [el.dataset.approval]: el.value } } });
   } else if (el.dataset.agent) {
     const value = el.type === 'checkbox' ? el.checked : el.value;
-    send({ type: 'settings', settings: { agents: { [el.dataset.agent]: { [el.dataset.field]: value } } } });
+    send({ type: 'settings', chatId: state.chatId, settings: { agents: { [el.dataset.agent]: { [el.dataset.field]: value } } } });
   }
 });
 $('settingsBody').addEventListener('click', (e) => {
@@ -1243,6 +1257,10 @@ $('settingsBody').addEventListener('click', (e) => {
   }
   const del = e.target.closest('[data-cred-del]');
   if (del) { e.preventDefault(); if (confirm('Zugangsdaten entfernen?')) send({ type: 'credential_delete', name: del.dataset.credDel }); return; }
+  const addV = e.target.closest('[data-add-venice]');
+  if (addV) { send({ type: 'settings', chatId: state.chatId, settings: { agents: { [addV.dataset.addVenice]: { enabled: true, model: '' } } } }); return; }
+  const remV = e.target.closest('[data-remove-venice]');
+  if (remV) { send({ type: 'settings', settings: { agents: { [remV.dataset.removeVenice]: { enabled: false } } } }); return; }
   const models = e.target.closest('[data-models]');
   if (models) { models.textContent = 'Lade …'; send({ type: 'models', agent: models.dataset.models }); return; }
   const login = e.target.closest('[data-login]');

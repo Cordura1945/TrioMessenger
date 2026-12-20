@@ -15,7 +15,7 @@ describe('Mehrere Chats', () => {
   test('Start: ein Chat „Trio“ mit allen Mitgliedern', async () => {
     const t = await room({});
     const init = t.ws.of('init')[0];
-    expect(init.chats).toEqual([{ id: 1, name: 'Trio', members: ['chatgpt', 'grok', 'venice', 'claude'], created: expect.any(Number) }]);
+    expect(init.chats).toEqual([{ id: 1, name: 'Trio', members: ['chatgpt', 'grok', 'venice', 'venice2', 'venice3', 'venice4', 'claude'], created: expect.any(Number) }]);
     expect(init.chatId).toBe(1);
   });
 
@@ -41,7 +41,7 @@ describe('Mehrere Chats', () => {
   test('KI aus einem Chat entfernen: Hinweis, @Name wirkt dort nicht mehr', async () => {
     const t = await room({ anthropic: [() => anthropicStream({ text: 'Ich bin da.' })] });
     await t.say(t.ws, { type: 'chat_update', chatId: 1, members: ['chatgpt', 'claude'] });
-    expect(chatMessages(t.ws, 1).map((m) => m.text)).toEqual(['👋 Grok ist nicht mehr in diesem Chat.', '👋 Venice ist nicht mehr in diesem Chat.']);
+    expect(chatMessages(t.ws, 1).map((m) => m.text)).toEqual(['👋 Grok ist nicht mehr in diesem Chat.']);
     await t.say(t.ws, { type: 'send', chatId: 1, text: '@Grok @Claude hallo' });
     await t.idle();
     expect(chatMessages(t.ws, 1).filter((m) => m.kind === 'chat').map((m) => m.author)).toEqual(['mensch', 'claude']);

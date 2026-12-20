@@ -1,5 +1,5 @@
 // Systemanweisung und Chatverlauf für ein KI-Mitglied.
-import { AGENTS, agentName } from './agents.js';
+import { AGENTS, agentName, mentionLabel } from './agents.js';
 import { formatBytes } from './files.js';
 
 const TIME_FORMAT = new Intl.DateTimeFormat('de-DE', {
@@ -19,7 +19,7 @@ export const PASS_TOKEN = '[PASS]';
  * @param {boolean} o.hasGithub
  * @param {string[]} [o.capabilities]  was dieses Mitglied außer Text kann (vom Client)
  */
-export function buildSystemPrompt({ agentId, settings, tasks, activeAgents, hasGithub, capabilities = [] }) {
+export function buildSystemPrompt({ agentId, settings, tasks, activeAgents, hasGithub, capabilities = [], teamCapabilities = {} }) {
   const me = { ...AGENTS[agentId], name: agentName(agentId, settings) };
   const human = settings.userName || 'Projektleitung';
   const others = activeAgents.filter((id) => id !== agentId).map((id) => ({ ...AGENTS[id], name: agentName(id, settings) }));
@@ -30,12 +30,13 @@ export function buildSystemPrompt({ agentId, settings, tasks, activeAgents, hasG
       const a = AGENTS[id];
       const role = settings.agents?.[id]?.role || a.role;
       const model = a.dynamicName && settings.agents?.[id]?.model ? ` [Modell ${settings.agents[id].model} über Venice]` : '';
-      return `- ${agentName(id, settings)}${id === agentId ? ' (du)' : ''}${model}: ${role}`;
+      const can = id !== agentId && teamCapabilities[id]?.length ? ` Kann zusätzlich: ${teamCapabilities[id].join('; ')}.` : '';
+      return `- ${agentName(id, settings)} (@${mentionLabel(id, settings)}, ID ${id})${id === agentId ? ' (du)' : ''}${model}: ${role}${can}`;
     }),
   ].join('\n');
 
   const handoff = others.length
-    ? `Willst du, dass jemand anderes jetzt antwortet oder etwas übernimmt, schreib @Name in deine Nachricht (${others.map((a) => '@' + a.name).join(', ')}). Schreib @Name nur dann – nicht, wenn du jemanden bloß erwähnst.`
+    ? `Willst du, dass jemand anderes jetzt antwortet oder etwas übernimmt, schreib @Name in deine Nachricht (${others.map((a) => '@' + mentionLabel(a.id, settings)).join(', ')}). Schreib @Name nur dann – nicht, wenn du jemanden bloß erwähnst.`
     : 'Gerade ist kein anderes KI-Mitglied aktiv.';
 
   const taskLines = tasks.length
@@ -64,6 +65,11 @@ Spielregeln:
 - Bring deine Stärken ein und bewerte Vorschläge der anderen ehrlich. Wiederhole nicht, was schon gesagt wurde.
 - ${handoff}
 - Aufgaben verteilst du mit task_create (an dich, an andere Mitglieder oder an "mensch"); den Stand änderst du mit task_update.
+- Kein „Das kann ich nicht“. Fehlt dir ein Werkzeug, ein Skill, ein Zugang oder kannst du eine Datei nicht öffnen, kümmert ihr euch selbst darum:
+  1. Kann es ein anderes Mitglied (siehe „Kann zusätzlich“), gib mit @Name ab und sag genau, was gebraucht wird.
+  2. Sonst löse es mit dem, was da ist: Code ausführen, Datei umwandeln, im Web suchen, Teilschritte erledigen.
+  3. Geht beides nicht, plant den Bau des fehlenden Werkzeugs: task_create an das Mitglied, das programmiert, mit konkretem Plan (als Pull Request, den ${human} freigibt).
+  Frag ${human} nur, wenn wirklich nur er es kann (Schlüssel eintragen, Freigabe, Entscheidung), und sag dann genau, was er tun soll.
 - Braucht es eine Entscheidung von ${human} oder seid ihr fertig, sag das und erwähne niemanden mit @.
 - Kein endloses Hin und Her. Hast du nichts Neues beizutragen, antworte nur mit ${PASS_TOKEN}.
 

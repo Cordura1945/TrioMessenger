@@ -33,8 +33,15 @@ await page.check('[data-agent="venice"][data-field="enabled"]');
 await page.waitForSelector('select[data-agent="venice"][data-field="model"]', { timeout: 10000 });
 await page.selectOption('select[data-agent="venice"][data-field="model"]', 'qwen3-235b');
 await page.waitForFunction(() => document.getElementById('subtitle').textContent.includes('Qwen 3 235B'));
-await page.locator('select[data-agent="venice"][data-field="model"]').scrollIntoViewIfNeeded();
+// Zweites Venice-Modell in denselben Chat
+await page.click('[data-add-venice]');
+await page.waitForSelector('select[data-agent="venice2"][data-field="model"]', { timeout: 10000 });
+await page.waitForFunction(() => document.querySelectorAll('#chips .chip').length === 6);
+await page.locator('select[data-agent="venice2"][data-field="model"]').scrollIntoViewIfNeeded();
 await page.screenshot({ path: `${out}/2b_venice.png` });
+console.log('Venice-Plätze:', await page.evaluate(() => [...document.querySelectorAll('#chips .chip')].map((c) => c.textContent).join(' ')));
+await page.click('[data-remove-venice="venice2"]');
+await page.waitForFunction(() => document.querySelectorAll('#chips .chip').length === 5);
 
 // Freigabe-Politik: Aufgaben sollen hier einmal nachfragen
 await page.selectOption('[data-approval="tasks"]', 'ask');
