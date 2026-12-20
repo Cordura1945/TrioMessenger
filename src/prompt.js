@@ -96,7 +96,8 @@ export function buildTranscript({ agentId, history, settings, maxChars = 24_000,
     const attachments = (m.files || [])
       .map((f) => `[Anhang: ${f.name}, ${formatBytes(f.size)}${f.size > aiFileMaxBytes ? ', zu groß für die direkte Übergabe' : ''}]`)
       .join(' ');
-    const line = `[${TIME_FORMAT.format(new Date(m.ts))}] ${who}: ${m.text}${attachments ? (m.text ? ' ' : '') + attachments : ''}`;
+    const liked = m.reactions?.length ? ` (${human} reagiert: ${m.reactions.join(' ')})` : '';
+    const line = `[${TIME_FORMAT.format(new Date(m.ts))}] ${who}: ${m.text}${attachments ? (m.text ? ' ' : '') + attachments : ''}${liked}`;
     if (size + line.length > maxChars && lines.length) {
       lines.push('[… ältere Nachrichten ausgelassen …]');
       break;
