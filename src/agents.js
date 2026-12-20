@@ -6,7 +6,7 @@ export const AGENTS = {
     id: 'claude',
     name: 'Claude',
     provider: 'anthropic',
-    defaultModel: 'claude-sonnet-5-5',
+    defaultModel: 'claude-opus-5-5',
     aliases: ['claude', 'anthropic'],
     role: 'Logik, Architektur, Programmieren und Code-Reviews. Prüft Ideen auf Machbarkeit und baut sie sauber um.',
   },
@@ -14,7 +14,7 @@ export const AGENTS = {
     id: 'chatgpt',
     name: 'ChatGPT',
     provider: 'openai',
-    defaultModel: 'gpt-6.2-sol',
+    defaultModel: 'gpt-6.3-astra',
     aliases: ['chatgpt', 'gpt', 'openai', 'codex'],
     role: 'Kreative Ideen, Vorlagen, kindgerechte Texte und verspielte Gestaltung.',
   },
@@ -35,14 +35,15 @@ const ALL_WORDS = ['alle', 'all', 'team', 'ihr'];
 
 /**
  * Findet @-Erwähnungen in einem Text, in der Reihenfolge des Auftretens.
- * "@alle" zählt als alle Mitglieder.
+ * "@alle" zählt als alle Mitglieder. Zitierte Zeilen ("> …", z. B. beim Antworten) zählen nicht.
  * @returns {string[]} Agent-IDs ohne Dopplungen
  */
 export function findMentions(text) {
   const found = [];
   const pattern = /@([a-zäöüß]+)/gi;
+  const own = String(text || '').split('\n').filter((line) => !line.trimStart().startsWith('>')).join('\n');
   let match;
-  while ((match = pattern.exec(text || ''))) {
+  while ((match = pattern.exec(own))) {
     const word = match[1].toLowerCase();
     if (ALL_WORDS.includes(word)) {
       for (const id of AGENT_ORDER) if (!found.includes(id)) found.push(id);

@@ -9,7 +9,9 @@
 import { ApiKeyAuthProvider } from '../auth/providers.js';
 import { AnthropicClient } from './anthropic.js';
 import { registerGrok } from './grok.js';
-import { OpenAICompatibleClient } from './openai-compatible.js';
+import { registerOpenAI } from './openai.js';
+
+export { OPENAI_TOOLS } from './openai.js';
 
 export const PROVIDER_INFO = {
   anthropic: { label: 'Anthropic', keyHint: 'sk-ant-…', keyUrl: 'https://console.anthropic.com/settings/keys' },
@@ -31,16 +33,24 @@ export class ClientRegistry {
     return [...this.entries.keys()].filter((k) => k.startsWith(`${provider}:`)).map((k) => k.split(':')[1]);
   }
 
-  create({ provider, authType = 'apiKey', model, credentials, fetchImpl }) {
+  /**
+   * @param {Function} [o.authFetchImpl]  fetch für die Anmeldung (Token erneuern); Standard: fetchImpl.
+   *        Getrennt, damit z. B. eine Freigabe-Prüfung nur Anbieteranfragen abfängt, nicht das Erneuern.
+   */
+  create({ provider, authType = 'apiKey', model, credentials, fetchImpl, authFetchImpl }) {
     const entry = this.entries.get(`${provider}:${authType}`) || this.entries.get(`${provider}:apiKey`);
     if (!entry) throw new Error(`Kein Client für ${provider} (${authType}) registriert.`);
-    const auth = entry.createAuth({ credentials });
+    const auth = entry.createAuth({ credentials, fetchImpl: authFetchImpl || fetchImpl });
     return { auth, client: entry.createClient({ model, auth, fetchImpl }) };
   }
 }
 
-/** Standard-Belegung: alle drei Anbieter mit API-Key, Grok zusätzlich mit vorbereiteter Session. */
-export function createDefaultRegistry() {
+/**
+ * Standard-Belegung: alle drei Anbieter mit API-Key, Grok zusätzlich mit vorbereiteter Session.
+ * @param {object} [options]
+ * @param {boolean} [options.chatgptOAuth]  Sign in with ChatGPT anbieten (Feature-Flag, Standard aus)
+ */
+export function createDefaultRegistry({ chatgptOAuth = true } = {}) {
   const registry = new ClientRegistry();
 
   registry.register('anthropic', 'apiKey', {
@@ -48,20 +58,7 @@ export function createDefaultRegistry() {
     createClient: ({ model, auth, fetchImpl }) => new AnthropicClient({ model, auth, fetchImpl }),
   });
 
-  registry.register('openai', 'apiKey', {
-    createAuth: ({ credentials }) => new ApiKeyAuthProvider({ credentials, name: 'openai' }),
-    createClient: ({ model, auth, fetchImpl }) =>
-      new OpenAICompatibleClient({
-        provider: 'ChatGPT',
-        baseUrl: 'https://api.openai.com/v1',
-        model,
-        auth,
-        fetchImpl,
-        tokenParam: 'max_completion_tokens',
-        streamUsage: true,
-      }),
-  });
-
+  registerOpenAI(registry, { oauthEnabled: chatgptOAuth });
   registerGrok(registry);
   return registry;
 }

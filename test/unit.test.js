@@ -8,7 +8,8 @@ import { CredentialStore } from '../src/auth/credentials.js';
 import { ApiKeyAuthProvider, SessionAuthProvider } from '../src/auth/providers.js';
 import { cleanReply } from '../src/prompt.js';
 import { hashPassword, verifyPassword } from '../src/security.js';
-import { anthropicStream, mockFetch, openaiStream } from './harness.js';
+import { anthropicStream, mockFetch, openaiStream, responsesStream } from './harness.js';
+import { OpenAIResponsesClient } from '../src/ai/openai-responses.js';
 
 function memoryStore(env = {}, initial = {}) {
   const data = new Map(Object.entries(initial));
@@ -82,7 +83,9 @@ describe('Streaming', () => {
     expect(call.headers['x-api-key']).toBe('sk-ant-123');
     expect(call.headers['anthropic-version']).toBe('2023-06-01');
     expect(call.body.stream).toBe(true);
-    expect(call.body.tools[0].input_schema).toEqual({ type: 'object' });
+    expect(call.body.tools.find((t) => t.name === 'task_create').input_schema).toEqual({ type: 'object' });
+    expect(call.body.tools.map((t) => t.name)).toEqual(['web_search', 'web_fetch', 'code_execution', 'task_create']);
+    expect(call.body.container.skills.map((s) => s.skill_id)).toEqual(['docx', 'xlsx', 'pptx', 'pdf']);
   });
 
   test('OpenAI-kompatibler Stream setzt Werkzeugaufrufe aus Stücken zusammen', async () => {
@@ -116,30 +119,31 @@ describe('Ohne Streaming', () => {
 
 describe('Registry und Anmeldung', () => {
   test('Grok mit API-Key nutzt api.x.ai und Bearer-Key', async () => {
-    const fetchImpl = mockFetch({ xai: [() => openaiStream({ text: 'Moment mal …', usage: false })] });
+    const fetchImpl = mockFetch({ xai: [() => responsesStream({ text: 'Moment mal …' })] });
     const registry = createDefaultRegistry();
     const { auth, client } = registry.create({ provider: 'xai', authType: 'apiKey', model: 'grok-4.7', credentials: memoryStore({}, { xai: 'xai-abc' }), fetchImpl });
     expect(auth.type).toBe('apiKey');
     const res = await collect(client.streamMessage({ system: 's', messages: [{ role: 'user', content: 'x' }] }));
     expect(res.text).toBe('Moment mal …');
-    expect(fetchImpl.calls[0].url).toBe('https://api.x.ai/v1/chat/completions');
+    expect(fetchImpl.calls[0].url).toBe('https://api.x.ai/v1/responses');
     expect(fetchImpl.calls[0].headers.authorization).toBe('Bearer xai-abc');
-    expect(fetchImpl.calls[0].body.max_tokens).toBe(4096);
+    expect(fetchImpl.calls[0].body.tools.map((t) => t.type)).toEqual(['web_search', 'x_search', 'code_interpreter']);
   });
 
-  test('Grok mit Session: eigener Auth-Provider, Session-Client-Steckplatz', async () => {
+  test('Grok mit Abo: Gerätecode-Provider, Responses-Client, auth.json-Format', async () => {
     const registry = createDefaultRegistry();
     expect(registry.authTypes('xai')).toEqual(['apiKey', 'session']);
+    expect(registry.authTypes('openai')).toEqual(['apiKey', 'chatgpt']);
     expect(registry.authTypes('anthropic')).toEqual(['apiKey']);
-    const credentials = memoryStore({ GROK_AUTH_JSON: JSON.stringify({ accessToken: 'tok', cookies: { sso: 'abc', lang: 'de' }, baseUrl: 'https://example.invalid/api' }) });
-    const { auth, client } = registry.create({ provider: 'xai', authType: 'session', model: 'grok', credentials });
-    expect(auth).toBeInstanceOf(SessionAuthProvider);
+    const authJson = { 'https://auth.x.ai::b1a00492': { key: 'tok-abc', refresh_token: 'r1', expires_at: Math.floor(Date.now() / 1000) + 7200 } };
+    const fetchImpl = mockFetch({ xai: [() => responsesStream({ text: 'Abo läuft.' })] });
+    const { auth, client } = registry.create({ provider: 'xai', authType: 'session', model: 'grok-4.7', credentials: memoryStore({ GROK_AUTH_JSON: JSON.stringify(authJson) }), fetchImpl });
     expect(client).toBeInstanceOf(GrokSessionClient);
     expect(await auth.isConfigured()).toBe(true);
-    const req = await auth.getRequestAuth();
-    expect(req.headers).toEqual({ authorization: 'Bearer tok', cookie: 'sso=abc; lang=de' });
-    expect(req.baseUrl).toBe('https://example.invalid/api');
-    await expect(client.sendMessage({ system: '', messages: [] })).rejects.toThrow('noch nicht eingebaut');
+    const res = await collect(client.streamMessage({ system: 's', messages: [{ role: 'user', content: 'x' }] }));
+    expect(res.text).toBe('Abo läuft.');
+    expect(fetchImpl.calls[0].url).toBe('https://api.x.ai/v1/responses');
+    expect(fetchImpl.calls[0].headers.authorization).toBe('Bearer tok-abc');
   });
 
   test('Unbekannte Anmeldeart fällt auf API-Key zurück', () => {
@@ -163,5 +167,52 @@ describe('Passwort', () => {
     expect(await verifyPassword('geheimes-passwort', stored)).toBe(true);
     expect(await verifyPassword('falsch', stored)).toBe(false);
     expect(stored).not.toContain('geheimes');
+  });
+});
+
+describe('Responses API (ChatGPT, Grok)', () => {
+  const auth = () => new ApiKeyAuthProvider({ credentials: memoryStore({}, { openai: 'sk-x' }), name: 'openai' });
+  test('Werkzeug-Runde wird mit previous_response_id fortgesetzt', async () => {
+    const fetchImpl = mockFetch({ openai: [() => responsesStream({ text: 'Ich lege das an.', tools: [{ id: 'call_1', name: 'task_create', args: { title: 'Mond' } }], id: 'resp_a' })] });
+    const client = new OpenAIResponsesClient({ provider: 'ChatGPT', baseUrl: 'https://api.openai.com/v1', model: 'gpt', auth: auth(), fetchImpl, builtinTools: [{ type: 'web_search' }] });
+    const first = await collect(client.streamMessage({ system: 'sys', messages: [{ role: 'user', content: 'los' }], tools: [{ name: 'task_create', description: 'd', schema: { type: 'object' } }] }));
+    expect(first.toolCalls).toEqual([{ id: 'call_1', name: 'task_create', args: { title: 'Mond' } }]);
+    expect(first.raw).toEqual({ provider: 'responses', id: 'resp_a' });
+    const body = fetchImpl.calls[0].body;
+    expect(body.instructions).toBe('sys');
+    expect(body.tools.map((t) => t.type)).toEqual(['web_search', 'function']);
+
+    fetchImpl.calls.length = 0;
+    const next = mockFetch({ openai: [() => responsesStream({ text: 'Erledigt.' })] });
+    client.fetchImpl = next;
+    const second = await collect(client.streamMessage({
+      system: 'sys',
+      messages: [{ role: 'user', content: 'los' }, { role: 'assistant', content: first.text, toolCalls: first.toolCalls, raw: first.raw }, { role: 'tool', toolCallId: 'call_1', name: 'task_create', content: 'ok' }],
+    }));
+    expect(second.text).toBe('Erledigt.');
+    expect(next.calls[0].body.previous_response_id).toBe('resp_a');
+    expect(next.calls[0].body.input).toEqual([{ type: 'function_call_output', call_id: 'call_1', output: 'ok' }]);
+  });
+
+  test('erzeugte Bilder kommen als Dateien zurück, Aktivität wird gemeldet', async () => {
+    const fetchImpl = mockFetch({ openai: [() => responsesStream({ text: 'Hier ist die Eule.', images: [btoa('PNGDATA')] })] });
+    const client = new OpenAIResponsesClient({ provider: 'ChatGPT', baseUrl: 'https://api.openai.com/v1', model: 'gpt', auth: auth(), fetchImpl });
+    const activity = [];
+    let res;
+    for await (const e of client.streamMessage({ system: 's', messages: [{ role: 'user', content: 'mal was' }] })) {
+      if (e.type === 'activity') activity.push(e.text);
+      if (e.type === 'done') res = e.response;
+    }
+    expect(activity).toEqual(['malt ein Bild']);
+    expect(res.files).toHaveLength(1);
+    expect(res.files[0]).toMatchObject({ filename: 'bild-1.png', mimeType: 'image/png' });
+    expect(new TextDecoder().decode(res.files[0].bytes)).toBe('PNGDATA');
+  });
+});
+
+describe('Erwähnungen', () => {
+  test('zitierte Zeilen beim Antworten zählen nicht', () => {
+    expect(findMentions('> ChatGPT: Ideen … @Grok, passt das?\n\n@ChatGPT bitte ohne Glitzer')).toEqual(['chatgpt']);
+    expect(findMentions('@alle los')).toEqual(['chatgpt', 'grok', 'claude']);
   });
 });

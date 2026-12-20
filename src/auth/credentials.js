@@ -6,7 +6,8 @@
 //
 // Namen der Zugangsdaten:
 //   anthropic, openai, xai, github   – API-Keys / Token
-//   xai:session                      – Grok-Session als JSON (später, statt API-Key)
+//   xai:session                      – Grok-Abo (Tokens aus der Gerätecode-Anmeldung) als JSON
+//   openai:chatgpt                   – ChatGPT-Abo (Tokens aus „Sign in with ChatGPT“) als JSON
 //
 // Werte verlassen den Server nie im Klartext; nach außen gibt es nur `describe()`.
 
@@ -16,6 +17,7 @@ export const ENV_NAMES = {
   xai: 'XAI_API_KEY',
   github: 'GITHUB_TOKEN',
   'xai:session': 'GROK_AUTH_JSON',
+  'openai:chatgpt': 'CHATGPT_AUTH_JSON',
 };
 
 export const CREDENTIAL_NAMES = Object.keys(ENV_NAMES);

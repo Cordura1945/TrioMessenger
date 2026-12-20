@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { anthropicStream, makeRoom, mockFetch, openaiStream } from './harness.js';
+import { anthropicStream, makeRoom, mockFetch, responsesStream } from './harness.js';
 
 async function loggedIn(script, env = {}) {
   const fetchImpl = mockFetch(script);
@@ -48,8 +48,8 @@ describe('Gruppenchat', () => {
         () => anthropicStream({ text: 'Mach ich. ', tools: [{ id: 'tu1', name: 'task_create', args: { title: 'Drei Sternenmotive entwerfen', assignee: 'chatgpt' } }] }),
         () => anthropicStream({ text: 'Der Button ist eingeplant. @ChatGPT, deine Motive bitte.' }),
       ],
-      openai: [() => openaiStream({ text: 'Hier drei Motive: Mond, Komet, Laterne. @Grok, passt das für Kinder?' })],
-      xai: [() => openaiStream({ text: '[PASS]', usage: false })],
+      openai: [() => responsesStream({ text: 'Hier drei Motive: Mond, Komet, Laterne. @Grok, passt das für Kinder?' })],
+      xai: [() => responsesStream({ text: '[PASS]' })],
     });
     await t.say(t.ws, { type: 'send', text: '@Claude bau einen Sternen-Button' });
     await t.idle();
@@ -67,8 +67,8 @@ describe('Gruppenchat', () => {
     expect(second.at(-1).content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'tu1' });
     // ChatGPT sieht Claudes Nachricht und die Aufgabe
     const gptBody = t.fetchImpl.calls[2].body;
-    expect(gptBody.messages[1].content).toContain('Claude: Mach ich.');
-    expect(gptBody.messages[0].content).toContain('#1 [offen] → ChatGPT: Drei Sternenmotive entwerfen');
+    expect(gptBody.input[0].content.at(-1).text).toContain('Claude: Mach ich.');
+    expect(gptBody.instructions).toContain('#1 [offen] → ChatGPT: Drei Sternenmotive entwerfen');
     // Grok antwortet mit [PASS] → keine Nachricht
     expect(chat.some((m) => m.author === 'grok')).toBe(false);
     // Entwürfe wurden gestreamt und am Ende geleert
@@ -80,8 +80,8 @@ describe('Gruppenchat', () => {
 
   test('ohne @ antworten alle in der Reihenfolge ChatGPT → Grok → Claude', async () => {
     const t = await loggedIn({
-      openai: [() => openaiStream({ text: 'Idee A' })],
-      xai: [() => openaiStream({ text: 'Einwand B', usage: false })],
+      openai: [() => responsesStream({ text: 'Idee A' })],
+      xai: [() => responsesStream({ text: 'Einwand B' })],
       anthropic: [() => anthropicStream({ text: 'Plan C' })],
     });
     await t.say(t.ws, { type: 'send', text: 'Wie machen wir den Nachtmodus?' });
@@ -92,7 +92,7 @@ describe('Gruppenchat', () => {
 
   test('Rundenlimit stoppt Ping-Pong', async () => {
     const pingPong = () => anthropicStream({ text: '@ChatGPT du bist dran' });
-    const pongPing = () => openaiStream({ text: '@Claude nein, du' });
+    const pongPing = () => responsesStream({ text: '@Claude nein, du' });
     const t = await loggedIn({ anthropic: Array(10).fill(pingPong), openai: Array(10).fill(pongPing) });
     await t.say(t.ws, { type: 'settings', settings: { maxTurns: 3 } });
     await t.say(t.ws, { type: 'send', text: '@Claude los' });
@@ -134,19 +134,16 @@ describe('Gruppenchat', () => {
     expect(msgs.some((m) => m.kind === 'error')).toBe(false);
   });
 
-  test('Einstellungen: Grok auf Session umstellen nutzt den Session-Steckplatz', async () => {
+  test('Einstellungen: Grok auf Abo umstellen ohne Anmeldung → klarer Hinweis', async () => {
     const t = await loggedIn({});
     await t.say(t.ws, { type: 'settings', settings: { agents: { grok: { authType: 'session' } } } });
-    let payload = t.ws.of('settings').at(-1);
+    const payload = t.ws.of('settings').at(-1);
     expect(payload.settings.agents.grok.authType).toBe('session');
     expect(payload.agents.grok.ready).toBe(false);
-    await t.say(t.ws, { type: 'credential_set', name: 'xai:session', value: '{"accessToken":"abc"}' });
-    payload = t.ws.of('settings').at(-1);
-    expect(payload.agents.grok.authStatus).toBe('Session hinterlegt');
+    expect(payload.agents.grok.authStatus).toBe('Grok-Abo: nicht angemeldet');
     await t.say(t.ws, { type: 'send', text: '@Grok hallo' });
     await t.idle();
-    const err = t.ws.of('message').map((m) => m.message).find((m) => m.kind === 'error');
-    expect(err.text).toContain('Grok über Session ist vorbereitet');
+    expect(t.ws.of('message').map((m) => m.message).some((m) => m.text.includes('Grok hat noch keinen Zugang'))).toBe(true);
     expect(t.fetchImpl.calls).toHaveLength(0);
   });
 });

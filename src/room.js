@@ -7,6 +7,11 @@ import { DurableObject } from 'cloudflare:workers';
 import { AGENT_ORDER, AGENTS, findMentions } from './agents.js';
 import { PROVIDER_INFO, createDefaultRegistry } from './ai/registry.js';
 import { CREDENTIAL_NAMES, CredentialStore } from './auth/credentials.js';
+import { GROK_CREDENTIAL, pollGrokDeviceLogin, startGrokDeviceLogin } from './auth/grok-session.js';
+import { CHATGPT_CREDENTIAL, CHATGPT_REDIRECT_URI, ChatGPTPlanAuthProvider, finishChatGPTLogin, revokeChatGPTSession, startChatGPTLogin } from './auth/openai-oauth.js';
+import { createGuardedClient } from './extensions/provider-approval.js';
+import { createToolHub } from './extensions/tool-hub.js';
+import { FileStore } from './files.js';
 import { PASS_TOKEN, buildSystemPrompt, buildTranscript, cleanReply } from './prompt.js';
 import { equalStrings, hashPassword, randomToken, sha256Hex, verifyPassword } from './security.js';
 import { githubTools } from './tools/github.js';
@@ -17,6 +22,19 @@ const HISTORY_FOR_AGENTS = 80;
 const MAX_TOOL_ROUNDS = 8;
 const SESSION_DAYS = 90;
 const DRAFT_INTERVAL_MS = 120;
+/** Größte Datei, die direkt an eine KI geht (ausgehende Anfragen eines Durable Objects: max. 100 MiB). */
+export const AI_FILE_MAX_BYTES = 99 * 1024 * 1024;
+const AI_FILES_PER_TURN = 10;
+/** So lange wartet eine Freigabekarte (Florian ist oft nur am Handy). */
+const APPROVAL_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Freigabe-Politik (Einstellungen → Freigaben):
+ *   providerRequests: 'never' | 'turn' | 'always'  – vor KI-Anfragen fragen?
+ *   tasks / memory / github / paid: 'auto' | 'ask'  – Werkzeuge der KIs
+ */
+export const DEFAULT_APPROVALS = { providerRequests: 'never', tasks: 'auto', memory: 'auto', github: 'ask', paid: 'ask' };
+const APPROVAL_CHOICES = { providerRequests: ['never', 'turn', 'always'], tasks: ['auto', 'ask'], memory: ['auto', 'ask'], github: ['auto', 'ask'], paid: ['auto', 'ask'] };
 
 export const DEFAULT_SETTINGS = {
   userName: '',
@@ -26,6 +44,7 @@ export const DEFAULT_SETTINGS = {
   responders: 'alle',
   maxTurns: 6,
   maxTokens: 4096,
+  approvals: DEFAULT_APPROVALS,
   agents: Object.fromEntries(
     Object.values(AGENTS).map((a) => [a.id, { enabled: true, model: a.defaultModel, role: a.role, authType: 'apiKey' }]),
   ),
@@ -45,6 +64,12 @@ export class Room extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     for (const statement of SCHEMA) this.sql.exec(statement);
+    try {
+      this.sql.exec("ALTER TABLE messages ADD COLUMN files TEXT NOT NULL DEFAULT '[]'");
+    } catch {
+      // Spalte gibt es schon
+    }
+    this.files = new FileStore(this.sql, env.FILES);
 
     this.credentials = new CredentialStore(
       {
@@ -60,10 +85,11 @@ export class Room extends DurableObject {
       },
       env,
     );
-    this.registry = createDefaultRegistry();
+    this.registry = createDefaultRegistry({ chatgptOAuth: env.TRIO_CHATGPT_OAUTH !== '0' });
     this.fetchImpl = undefined; // für Tests austauschbar
 
     this.queue = [];
+    this.approvals = new Map();
     this.running = false;
     this.abort = null;
     this.stopRequested = false;
@@ -79,9 +105,12 @@ export class Room extends DurableObject {
   // ---------------------------------------------------------------- Verbindung
 
   async fetch(request) {
-    if (new URL(request.url).pathname === '/health') {
-      return Response.json({ ok: true, setup: !this.env.APP_PASSWORD && !this.passwordRecord() });
+    const url = new URL(request.url);
+    if (url.pathname === '/health') {
+      return Response.json({ ok: true, setup: !this.env.APP_PASSWORD && !this.passwordRecord(), files: this.files.info.storage });
     }
+    if (url.pathname.startsWith('/api/files')) return this.fileApi(request, url);
+    if (url.pathname.startsWith('/files/')) return this.serveFile(request, url);
     if (request.headers.get('upgrade') !== 'websocket') return new Response('Erwarte WebSocket', { status: 426 });
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
@@ -182,7 +211,65 @@ export class Room extends DurableObject {
       ...(await this.settingsPayload()),
       busy: this.running,
       typing: this.typing,
+      files: this.files.info,
+      approvals: [...this.approvals.values()].map((a) => a.card),
     });
+  }
+
+  // ---------------------------------------------------------------- Dateien (HTTP)
+
+  /** Hochladen in Teilen: POST /api/files, PUT /api/files/{id}/parts/{n}, POST /api/files/{id}/complete, DELETE /api/files/{id} */
+  async fileApi(request, url) {
+    const auth = request.headers.get('authorization') || '';
+    const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+    if (!token || !(await this.validSession(token))) return Response.json({ error: 'Nicht angemeldet.' }, { status: 401 });
+    const [, , id, action, index] = url.pathname.split('/').filter(Boolean);
+    try {
+      if (request.method === 'POST' && !id) {
+        const body = await request.json();
+        return Response.json(await this.files.begin({ name: body.name, mime: body.mime, size: body.size, createdBy: 'mensch' }));
+      }
+      if (request.method === 'PUT' && action === 'parts') {
+        return Response.json(await this.files.putPart(id, Number(index), new Uint8Array(await request.arrayBuffer())));
+      }
+      if (request.method === 'POST' && action === 'complete') return Response.json(await this.files.complete(id));
+      if (request.method === 'DELETE' && id && !action) {
+        await this.files.cancel(id);
+        return Response.json({ ok: true });
+      }
+      return Response.json({ error: 'Unbekannte Anfrage.' }, { status: 404 });
+    } catch (error) {
+      return Response.json({ error: error.message }, { status: error.status || 500 });
+    }
+  }
+
+  /** GET /files/{id}/{name} – die zufällige ID (128 Bit) ist der Schlüssel. HTML läuft abgeschottet (CSP sandbox). */
+  async serveFile(request, url) {
+    const id = url.pathname.split('/')[2];
+    const meta = this.files.meta(id);
+    if (!meta) return new Response('Nicht gefunden', { status: 404 });
+    const range = parseRange(request.headers.get('range'), meta.size);
+    if (range === 'invalid') return new Response(null, { status: 416, headers: { 'content-range': `bytes */${meta.size}` } });
+    const opened = await this.files.open(id, range || undefined);
+    if (!opened) return new Response('Nicht gefunden', { status: 404 });
+    const headers = {
+      'content-type': meta.mime,
+      'content-length': String(Math.max(0, opened.end - opened.start + 1)),
+      'accept-ranges': 'bytes',
+      'content-disposition': `${url.searchParams.has('download') ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(meta.name)}`,
+      'cache-control': 'private, max-age=31536000, immutable',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': 'sandbox allow-scripts allow-popups allow-forms allow-modals',
+    };
+    if (range) headers['content-range'] = `bytes ${opened.start}-${opened.end}/${meta.size}`;
+    return new Response(request.method === 'HEAD' ? null : opened.body, { status: range ? 206 : 200, headers });
+  }
+
+  /** Nur fertige, vom Menschen hochgeladene Dateien dürfen an eine Nachricht. */
+  userFiles(ids) {
+    if (!Array.isArray(ids)) return [];
+    return ids.slice(0, 20).map((id) => this.files.meta(String(id))).filter((m) => m && m.createdBy === 'mensch').map(fileRef);
   }
 
   // ---------------------------------------------------------------- Befehle der App
@@ -190,7 +277,7 @@ export class Room extends DurableObject {
   async handle(ws, msg) {
     switch (msg.type) {
       case 'send':
-        return this.onUserMessage(String(msg.text || '').trim().slice(0, 8000));
+        return this.onUserMessage(String(msg.text || '').trim().slice(0, 8000), this.userFiles(msg.files));
       case 'stop':
         return this.stop();
       case 'task_create': {
@@ -223,9 +310,36 @@ export class Room extends DurableObject {
         return this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
       case 'models':
         return this.sendModels(ws, msg.agent);
+      case 'approval_decide': {
+        const pending = this.approvals.get(String(msg.id || ''));
+        if (pending) pending.finish(msg.allow === true);
+        return undefined;
+      }
+      case 'chatgpt_login_start':
+        return this.chatgptLoginStart(ws);
+      case 'chatgpt_login_finish':
+        return this.chatgptLoginFinish(ws, String(msg.url || ''));
+      case 'chatgpt_logout':
+        return this.chatgptLogout();
+      case 'grok_login_start':
+        return this.grokLoginStart(ws);
+      case 'grok_login_poll':
+        return this.grokLoginPoll(ws);
+      case 'grok_logout':
+        await this.credentials.delete(GROK_CREDENTIAL);
+        this.saveSettings({ agents: { grok: { authType: 'apiKey' } } });
+        return this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
+      case 'files_list':
+        return this.send(ws, { type: 'files', usage: this.files.usage(), info: this.files.info, files: this.files.list() });
+      case 'file_delete': {
+        const id = String(msg.id || '');
+        if (await this.files.remove(id)) this.broadcast({ type: 'file_deleted', id });
+        return this.send(ws, { type: 'files', usage: this.files.usage(), info: this.files.info, files: this.files.list() });
+      }
       case 'clear_chat':
         if (this.running) return this.send(ws, { type: 'error', text: 'Erst stoppen, dann leeren.' });
         this.sql.exec('DELETE FROM messages');
+        // Dateien bleiben gespeichert (sie können noch verlinkt sein); Aufräumen kommt später.
         return this.broadcast({ type: 'cleared' });
       case 'logout':
         ws.serializeAttachment({ auth: false });
@@ -233,6 +347,124 @@ export class Room extends DurableObject {
         return this.send(ws, { type: 'auth_required', setup: false });
       default:
         return undefined;
+    }
+  }
+
+  // ---------------------------------------------------------------- Abo-Anmeldungen
+
+  get http() {
+    return this.fetchImpl || ((...args) => fetch(...args));
+  }
+
+  getKey(key) {
+    try {
+      return JSON.parse(this.sql.exec('SELECT value FROM settings WHERE key = ?', key).toArray()[0]?.value || 'null');
+    } catch {
+      return null;
+    }
+  }
+
+  setKey(key, value) {
+    if (value == null) return this.sql.exec('DELETE FROM settings WHERE key = ?', key);
+    this.sql.exec('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, JSON.stringify(value));
+  }
+
+  /** Feste ext_agent_host_id dieses Servers (für das ChatGPT-Abo). */
+  hostId() {
+    let id = this.getKey('chatgpt:host_id');
+    if (!id) {
+      id = `urn:uuid:${crypto.randomUUID()}`;
+      this.setKey('chatgpt:host_id', id);
+    }
+    return id;
+  }
+
+  async chatgptLoginStart(ws) {
+    try {
+      const existing = await new ChatGPTPlanAuthProvider({ credentials: this.credentials }).load();
+      const { url, pending } = await startChatGPTLogin({ hostId: this.hostId(), clientId: existing?.clientId, loginHint: existing?.email || undefined });
+      this.setKey('login:chatgpt', pending);
+      this.send(ws, { type: 'chatgpt_login', step: 'open', url, redirect: CHATGPT_REDIRECT_URI });
+    } catch (error) {
+      this.send(ws, { type: 'chatgpt_login', step: 'error', error: error.message });
+    }
+  }
+
+  async chatgptLoginFinish(ws, callbackUrl) {
+    try {
+      const session = await finishChatGPTLogin({
+        callbackUrl,
+        pending: this.getKey('login:chatgpt'),
+        hostId: this.hostId(),
+        fetchImpl: this.http,
+        ...(this.verifyIdToken ? { verifyIdToken: this.verifyIdToken } : {}),
+      });
+      this.setKey('login:chatgpt', null);
+      await this.credentials.set(CHATGPT_CREDENTIAL, JSON.stringify(session));
+      this.saveSettings({ agents: { chatgpt: { authType: 'chatgpt', enabled: true } } });
+      await this.pickModelAfterLogin('chatgpt');
+      this.send(ws, { type: 'chatgpt_login', step: 'done', email: session.email });
+      this.addEvent(`✅ ChatGPT läuft jetzt über dein ChatGPT-Abo${session.email ? ` (${session.email})` : ''}.`);
+      this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
+    } catch (error) {
+      this.send(ws, { type: 'chatgpt_login', step: 'error', error: error.message });
+    }
+  }
+
+  async chatgptLogout() {
+    const auth = new ChatGPTPlanAuthProvider({ credentials: this.credentials });
+    const session = await auth.load();
+    if (session) await revokeChatGPTSession(session, this.http);
+    // client_id und Host-ID bleiben, damit eine neue Anmeldung dieselbe Registrierung nutzt.
+    if (session?.clientId) await this.credentials.set(CHATGPT_CREDENTIAL, JSON.stringify({ clientId: session.clientId, email: session.email }));
+    else await this.credentials.delete(CHATGPT_CREDENTIAL);
+    this.saveSettings({ agents: { chatgpt: { authType: 'apiKey' } } });
+    this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
+  }
+
+  async grokLoginStart(ws) {
+    try {
+      const { show, pending } = await startGrokDeviceLogin(this.http);
+      this.setKey('login:grok', pending);
+      this.send(ws, { type: 'grok_login', step: 'code', ...show });
+    } catch (error) {
+      this.send(ws, { type: 'grok_login', step: 'error', error: error.message });
+    }
+  }
+
+  async grokLoginPoll(ws) {
+    const pending = this.getKey('login:grok');
+    if (!pending) return this.send(ws, { type: 'grok_login', step: 'error', error: 'Keine Anmeldung offen – bitte neu starten.' });
+    if (Date.now() - pending.lastPoll < pending.interval * 1000 - 500) return this.send(ws, { type: 'grok_login', step: 'pending' });
+    pending.lastPoll = Date.now();
+    this.setKey('login:grok', pending);
+    try {
+      const result = await pollGrokDeviceLogin(pending, this.http);
+      if (result.status === 'pending') {
+        this.setKey('login:grok', { ...pending, interval: result.interval });
+        return this.send(ws, { type: 'grok_login', step: 'pending', interval: result.interval });
+      }
+      this.setKey('login:grok', null);
+      await this.credentials.set(GROK_CREDENTIAL, JSON.stringify(result.session));
+      this.saveSettings({ agents: { grok: { authType: 'session', enabled: true } } });
+      await this.pickModelAfterLogin('grok');
+      this.send(ws, { type: 'grok_login', step: 'done', email: result.session.email });
+      this.addEvent(`✅ Grok läuft jetzt über dein Grok-Abo${result.session.email ? ` (${result.session.email})` : ''}.`);
+      this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
+    } catch (error) {
+      this.setKey('login:grok', null);
+      this.send(ws, { type: 'grok_login', step: 'error', error: error.message });
+    }
+  }
+
+  /** Nach der Anmeldung ein Modell wählen, das das Konto wirklich hat. */
+  async pickModelAfterLogin(agentId) {
+    try {
+      const models = await this.clientFor(agentId).client.getModels();
+      const current = this.settings().agents[agentId].model;
+      if (models.length && !models.includes(current)) this.saveSettings({ agents: { [agentId]: { model: models[0] } } });
+    } catch {
+      // Modellliste nicht verfügbar – Einstellung bleibt
     }
   }
 
@@ -250,9 +482,9 @@ export class Room extends DurableObject {
 
   // ---------------------------------------------------------------- Ablauf im Chat
 
-  onUserMessage(text) {
-    if (!text) return;
-    this.addMessage('mensch', text);
+  onUserMessage(text, files = []) {
+    if (!text && !files.length) return;
+    this.addMessage('mensch', text, 'chat', files);
     const settings = this.settings();
     const enabled = AGENT_ORDER.filter((id) => settings.agents[id]?.enabled);
     let targets = findMentions(text).filter((id) => enabled.includes(id));
@@ -298,6 +530,7 @@ export class Room extends DurableObject {
   }
 
   stop() {
+    for (const pending of [...this.approvals.values()]) pending.finish(false);
     if (!this.running) return;
     this.stopRequested = true;
     this.queue = [];
@@ -305,14 +538,64 @@ export class Room extends DurableObject {
     this.addEvent('⏹ Gestoppt.');
   }
 
-  clientFor(agentId) {
+  /**
+   * Client für ein Mitglied. Mit Freigabe-Politik 'turn' oder 'always' läuft jede Anbieteranfrage
+   * über createGuardedClient (PR #7); 'never' (Standard) fragt nicht.
+   */
+  clientFor(agentId, { approvals, signal } = {}) {
     const config = this.settings().agents[agentId];
-    return this.registry.create({
-      provider: AGENTS[agentId].provider,
-      authType: config.authType,
-      model: config.model,
-      credentials: this.credentials,
-      fetchImpl: this.fetchImpl,
+    const mode = approvals?.providerRequests || 'never';
+    const base = { authType: config.authType, model: config.model, credentials: this.credentials };
+    if (mode === 'never') return this.registry.create({ provider: AGENTS[agentId].provider, ...base, fetchImpl: this.fetchImpl });
+    let approvedThisTurn = false;
+    return createGuardedClient(this.registry, {
+      agentId,
+      ...base,
+      fetchImpl: this.http,
+      ttlMs: APPROVAL_TTL_MS,
+      requestApproval: async (card, approvalSignal) => {
+        if (mode === 'turn' && approvedThisTurn) return { id: card.id, allow: true };
+        const answer = await this.requestApproval(card, approvalSignal || signal);
+        if (answer.allow) approvedThisTurn = true;
+        return answer;
+      },
+    });
+  }
+
+  /** Werkzeug über den Hub: prüfen, ggf. freigeben lassen (oder laut Politik automatisch), ausführen. */
+  async runTool(hub, agentId, call, context, approvals) {
+    const verdict = hub.check(agentId, call);
+    if (verdict.deny) return verdict.deny;
+    if (verdict.approval) {
+      const card = verdict.approval;
+      const answer = approvalCategory(card, approvals) === 'auto' ? { id: card.id, allow: true } : await this.requestApproval(card, context.signal);
+      const allowed = answer?.id === card.id && answer.allow === true;
+      if (!hub.decide(card.id, allowed) || !allowed) return 'Keine Freigabe.';
+    }
+    return hub.run(call, context);
+  }
+
+  /** Zeigt Florian eine Freigabekarte und wartet auf „Erlauben“/„Ablehnen“ (Frist, Stopp = abgelehnt). */
+  requestApproval(card, signal) {
+    return new Promise((resolve) => {
+      const shown = publicCard(card);
+      let timer = null;
+      const onAbort = () => finish(false);
+      const finish = (allow) => {
+        if (!this.approvals.has(card.id)) return;
+        this.approvals.delete(card.id);
+        clearTimeout(timer);
+        signal?.removeEventListener?.('abort', onAbort);
+        this.broadcast({ type: 'approval_done', id: card.id, allow });
+        this.addEvent(`${allow ? '✅ Erlaubt' : '⛔ Nicht erlaubt'}: ${shown.who} – ${shown.text}`);
+        resolve({ id: card.id, allow });
+      };
+      this.approvals.set(card.id, { card: shown, finish });
+      timer = setTimeout(() => finish(false), Math.max(1000, (card.expiresAt || Date.now() + APPROVAL_TTL_MS) - Date.now()));
+      if (signal?.aborted) return finish(false);
+      signal?.addEventListener?.('abort', onAbort, { once: true });
+      this.addEvent(`🔐 ${shown.who} braucht deine Freigabe: ${shown.text}`);
+      this.broadcast({ type: 'approval', card: shown });
     });
   }
 
@@ -321,17 +604,26 @@ export class Room extends DurableObject {
     const agent = AGENTS[agentId];
     const settings = this.settings();
     const handoffs = new Set();
-    const { auth, client } = this.clientFor(agentId);
+    this.abort = new AbortController();
+    const signal = this.abort.signal;
+    const { auth, client } = this.clientFor(agentId, { approvals: settings.approvals, signal });
 
     if (!(await auth.isConfigured())) {
-      this.addEvent(`🔑 ${agent.name} hat noch keinen Zugang. Trag ihn unter Einstellungen → ${agent.name} ein.`);
+      const note = `🔑 ${agent.name} hat noch keinen Zugang. Trag ihn unter Einstellungen → ${agent.name} ein.`;
+      if (this.recentMessages(1)[0]?.text !== note) this.addEvent(note);
       return handoffs;
     }
 
     const github = await this.githubConfig();
-    const tools = [...taskTools(), ...(github ? githubTools() : [])];
+    const hub = createToolHub({
+      tools: [...taskTools(), ...(github ? githubTools() : [])],
+      policy: { githubRepo: github?.repo, currency: 'USD' },
+      ttlMs: APPROVAL_TTL_MS,
+    });
+    const tools = hub.list(agentId);
     const toolContext = {
       agentId,
+      signal,
       agentName: agent.name,
       github,
       fetchImpl: this.fetchImpl,
@@ -344,12 +636,16 @@ export class Room extends DurableObject {
     };
 
     const activeAgents = AGENT_ORDER.filter((id) => settings.agents[id]?.enabled);
-    const system = buildSystemPrompt({ agentId, settings: this.promptSettings(settings), tasks: this.listTasks(true), activeAgents, hasGithub: Boolean(github) });
-    const messages = [
-      { role: 'user', content: buildTranscript({ agentId, history: this.recentMessages(HISTORY_FOR_AGENTS), settings: this.promptSettings(settings) }) },
-    ];
+    const system = buildSystemPrompt({
+      agentId, settings: this.promptSettings(settings), tasks: this.listTasks(true), activeAgents, hasGithub: Boolean(github), capabilities: client.capabilities,
+    });
+    const history = this.recentMessages(HISTORY_FOR_AGENTS);
+    const transcript = buildTranscript({ agentId, history, settings: this.promptSettings(settings), aiFileMaxBytes: AI_FILE_MAX_BYTES });
+    const attachments = this.newFilesFor(agentId, history).map((f) => this.files.part(f));
+    const messages = [{ role: 'user', content: attachments.length ? [{ type: 'text', text: transcript }, ...attachments] : transcript }];
+    let state = this.agentState(agentId);
+    const outFiles = [];
 
-    this.abort = new AbortController();
     this.setTyping(agentId);
     const segments = [];
     let lastDraft = 0;
@@ -358,8 +654,10 @@ export class Room extends DurableObject {
       for (let round = 0; round < MAX_TOOL_ROUNDS && !this.stopRequested; round++) {
         let response = null;
         let current = '';
-        for await (const event of client.streamMessage({ system, messages, tools, maxTokens: settings.maxTokens, signal: this.abort.signal })) {
-          if (event.type === 'text') {
+        for await (const event of client.streamMessage({ system, messages, tools, maxTokens: settings.maxTokens, signal: this.abort.signal, state })) {
+          if (event.type === 'activity') {
+            this.broadcast({ type: 'activity', agent: agentId, text: event.text });
+          } else if (event.type === 'text') {
             current += event.delta;
             const now = Date.now();
             if (now - lastDraft > DRAFT_INTERVAL_MS) {
@@ -372,15 +670,25 @@ export class Room extends DurableObject {
         }
         if (!response) break;
         this.recordUsage(agentId, response.usage);
+        if (response.state) {
+          state = response.state;
+          this.saveAgentState(agentId, state);
+        }
+        for (const f of response.files || []) {
+          try {
+            outFiles.push(fileRef(await this.files.save({ name: f.filename, mime: f.mimeType, bytes: f.bytes, createdBy: agentId })));
+          } catch (error) {
+            segments.push(`(Datei ${f.filename} konnte nicht gespeichert werden: ${error.message})`);
+          }
+        }
         if (response.text) segments.push(response.text);
         if (!response.toolCalls.length) break;
 
-        messages.push({ role: 'assistant', content: response.text, toolCalls: response.toolCalls });
+        messages.push({ role: 'assistant', content: response.text, toolCalls: response.toolCalls, raw: response.raw });
         for (const call of response.toolCalls) {
-          const tool = tools.find((t) => t.name === call.name);
           let result;
           try {
-            result = tool ? await tool.run(call.args || {}, toolContext) : `Unbekanntes Werkzeug: ${call.name}`;
+            result = await this.runTool(hub, agentId, call, toolContext, settings.approvals);
           } catch (error) {
             result = `Fehler: ${error.message}`;
           }
@@ -390,6 +698,7 @@ export class Room extends DurableObject {
       }
     } catch (error) {
       this.broadcast({ type: 'draft', agent: agentId, text: '' });
+      hub.cancel(agentId);
       if (this.stopRequested || error.name === 'AbortError') return new Set();
       this.addEvent(`⚠️ ${error.message}`, 'error');
       return new Set();
@@ -397,12 +706,37 @@ export class Room extends DurableObject {
 
     const text = cleanReply(segments.join('\n\n'), agentId);
     this.broadcast({ type: 'draft', agent: agentId, text: '' });
-    if (!text || text.replace(PASS_TOKEN, '').trim() === '') return handoffs;
+    if (!outFiles.length && (!text || text.replace(PASS_TOKEN, '').trim() === '')) return handoffs;
 
-    this.addMessage(agentId, text.replace(PASS_TOKEN, '').trim());
+    this.addMessage(agentId, text.replace(PASS_TOKEN, '').trim(), 'chat', outFiles);
     for (const id of findMentions(text)) handoffs.add(id);
     handoffs.delete(agentId);
     return handoffs;
+  }
+
+  /** Dateien, die seit der letzten Nachricht dieser KI neu im Chat sind (und klein genug). */
+  newFilesFor(agentId, history) {
+    let since = 0;
+    history.forEach((m, i) => {
+      if (m.author === agentId) since = i + 1;
+    });
+    return history
+      .slice(since)
+      .flatMap((m) => m.files || [])
+      .filter((f) => f.size <= AI_FILE_MAX_BYTES && this.files.meta(f.id))
+      .slice(-AI_FILES_PER_TURN);
+  }
+
+  agentState(agentId) {
+    try {
+      return JSON.parse(this.sql.exec('SELECT value FROM settings WHERE key = ?', `state:${agentId}`).toArray()[0]?.value || 'null');
+    } catch {
+      return null;
+    }
+  }
+
+  saveAgentState(agentId, state) {
+    this.sql.exec('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', `state:${agentId}`, JSON.stringify(state || null));
   }
 
   setTyping(agentId) {
@@ -412,10 +746,12 @@ export class Room extends DurableObject {
 
   // ---------------------------------------------------------------- Daten
 
-  addMessage(author, text, kind = 'chat') {
+  addMessage(author, text, kind = 'chat', files = []) {
     const ts = Date.now();
-    const row = this.sql.exec('INSERT INTO messages (ts, author, kind, text) VALUES (?, ?, ?, ?) RETURNING id', ts, author, kind, text).toArray()[0];
-    const message = { id: row.id, ts, author, kind, text };
+    const row = this.sql
+      .exec('INSERT INTO messages (ts, author, kind, text, files) VALUES (?, ?, ?, ?, ?) RETURNING id', ts, author, kind, text, JSON.stringify(files))
+      .toArray()[0];
+    const message = { id: row.id, ts, author, kind, text, files };
     this.broadcast({ type: 'message', message });
     return message;
   }
@@ -425,7 +761,11 @@ export class Room extends DurableObject {
   }
 
   recentMessages(limit) {
-    return this.sql.exec('SELECT id, ts, author, kind, text FROM messages ORDER BY id DESC LIMIT ?', limit).toArray().reverse();
+    return this.sql
+      .exec('SELECT id, ts, author, kind, text, files FROM messages ORDER BY id DESC LIMIT ?', limit)
+      .toArray()
+      .reverse()
+      .map((m) => ({ ...m, files: parseFiles(m.files) }));
   }
 
   listTasks(openOnly = false) {
@@ -496,7 +836,7 @@ export class Room extends DurableObject {
     }
     const agents = {};
     for (const id of Object.keys(AGENTS)) agents[id] = { ...DEFAULT_SETTINGS.agents[id], ...(saved.agents?.[id] || {}) };
-    return { ...DEFAULT_SETTINGS, ...saved, agents };
+    return { ...DEFAULT_SETTINGS, ...saved, approvals: { ...DEFAULT_APPROVALS, ...(saved.approvals || {}) }, agents };
   }
 
   promptSettings(settings) {
@@ -515,6 +855,10 @@ export class Room extends DurableObject {
     if (patch.responders === 'alle' || AGENTS[patch.responders]) next.responders = patch.responders;
     if (Number.isFinite(patch.maxTurns)) next.maxTurns = Math.max(1, Math.min(20, Math.round(patch.maxTurns)));
     if (Number.isFinite(patch.maxTokens)) next.maxTokens = Math.max(256, Math.min(32_000, Math.round(patch.maxTokens)));
+    if (patch.approvals && typeof patch.approvals === 'object') {
+      next.approvals = { ...current.approvals };
+      for (const [key, value] of Object.entries(patch.approvals)) if (APPROVAL_CHOICES[key]?.includes(value)) next.approvals[key] = value;
+    }
     if (patch.agents && typeof patch.agents === 'object') {
       for (const [id, p] of Object.entries(patch.agents)) {
         if (!AGENTS[id] || !p) continue;
@@ -559,6 +903,7 @@ export class Room extends DurableObject {
       order: AGENT_ORDER,
       credentials: await this.credentials.describeAll(),
       usage: this.usageSummary(),
+      fileUsage: this.files.usage(),
       passwordFromSecret: Boolean(this.env.APP_PASSWORD),
     };
   }
@@ -589,6 +934,69 @@ export class Room extends DurableObject {
       }
     }
   }
+}
+
+/** Welche Regel gilt für diese Karte? 'auto' = ohne Nachfrage erlauben. */
+export function approvalCategory(card, approvals = DEFAULT_APPROVALS) {
+  if (card.paid) return approvals.paid === 'auto' ? 'auto' : 'ask';
+  if (card.name.startsWith('task_')) return approvals.tasks;
+  if (card.name.startsWith('memory_')) return approvals.memory;
+  if (card.name.startsWith('repo_')) return approvals.github;
+  return 'ask';
+}
+
+/** Was die Oberfläche sehen darf – Details nur als Text, gekürzt. */
+function publicCard(card) {
+  let details = '';
+  try {
+    details = typeof card.details === 'string' ? card.details : JSON.stringify(card.details, null, 2);
+  } catch {
+    details = '';
+  }
+  return {
+    id: card.id,
+    agentId: card.agentId,
+    who: AGENTS[card.agentId]?.name || card.agentId,
+    name: card.name,
+    text: String(card.text || card.name).slice(0, 300),
+    target: card.target || null,
+    paid: Boolean(card.paid),
+    cost: card.cost ?? null,
+    currency: card.currency || 'USD',
+    expiresAt: card.expiresAt || null,
+    details: details.length > 4000 ? `${details.slice(0, 4000)}\n…` : details,
+  };
+}
+
+function fileRef(meta) {
+  return { id: meta.id, name: meta.name, mime: meta.mime, size: meta.size };
+}
+
+function parseFiles(raw) {
+  try {
+    const files = JSON.parse(raw || '[]');
+    return Array.isArray(files) ? files : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Range-Header (bytes=a-b, bytes=a-, bytes=-n) → { start, end } | null | 'invalid' */
+export function parseRange(header, size) {
+  if (!header) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  let start;
+  let end;
+  if (m[1] === '') {
+    start = Math.max(0, size - Number(m[2]));
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
+  }
+  if (start >= size || end < start) return 'invalid';
+  return { start, end };
 }
 
 function validAssignee(value) {

@@ -2,7 +2,7 @@
 // Aufruf: bun test/serve.js [port]
 import { iconPng } from '../src/icon.js';
 import { UI_HTML } from '../src/ui.generated.js';
-import { anthropicStream, makeRoom, mockFetch, openaiStream } from './harness.js';
+import { anthropicStream, makeRoom, mockFetch, responsesStream } from './harness.js';
 
 const port = Number(process.argv[2] || 8787);
 const d = 25; // ms pro Textstück → sichtbares Streaming
@@ -14,8 +14,8 @@ const fetchImpl = mockFetch({
     () => anthropicStream({ delayMs: d, text: '@ChatGPT, kannst du die Motive übernehmen? Ich baue danach den Code:\n\n```swift\nButton(action: toggleSky) {\n  Image(systemName: "sparkles")\n}\n```' }),
     ...repeat(() => anthropicStream({ delayMs: d, text: 'Passt für mich. Ich setze es um, sobald du zustimmst.' })),
   ],
-  openai: repeat(() => openaiStream({ delayMs: d, text: 'Juhu, Sterne! 🌟 Vorschläge: ein schlafender Mond, ein Komet mit Glitzerschweif und Lumis Laterne als Stern. @Grok, ist das für Zweijährige zu viel?' })),
-  xai: repeat(() => openaiStream({ delayMs: d, usage: false, text: 'Drei Motive sind okay, aber der Glitzerschweif sollte bei „Bewegung reduzieren“ ruhig bleiben. Sonst passt es.' })),
+  openai: repeat(() => responsesStream({ delayMs: d, text: 'Juhu, Sterne! 🌟 Vorschläge: ein schlafender Mond, ein Komet mit Glitzerschweif und Lumis Laterne als Stern. @Grok, ist das für Zweijährige zu viel?' })),
+  xai: repeat(() => responsesStream({ delayMs: d, text: 'Drei Motive sind okay, aber der Glitzerschweif sollte bei „Bewegung reduzieren“ ruhig bleiben. Sonst passt es.' })),
 });
 
 const { room, connect } = makeRoom({ fetchImpl });
@@ -26,8 +26,10 @@ Bun.serve({
   fetch(req, server) {
     const url = new URL(req.url);
     if (url.pathname === '/ws') return server.upgrade(req) ? undefined : new Response('kein WS', { status: 400 });
+    if (url.pathname.startsWith('/api/files') || url.pathname.startsWith('/files/')) return room.fetch(req);
     if (url.pathname === '/') return new Response(UI_HTML, { headers: { 'content-type': 'text/html; charset=utf-8' } });
-    if (url.pathname === '/icon-180.png') return iconPng().then((png) => new Response(png, { headers: { 'content-type': 'image/png' } }));
+    const icon = url.pathname.match(/^\/icon-(\d+)\.png$/);
+    if (icon && iconPng(Number(icon[1]))) return new Response(iconPng(Number(icon[1])), { headers: { 'content-type': 'image/png' } });
     return new Response('nicht gefunden', { status: 404 });
   },
   websocket: {
