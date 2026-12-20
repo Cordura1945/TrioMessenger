@@ -25,6 +25,10 @@ for (const [name, value] of [['anthropic', 'sk-ant-test-1111'], ['openai', 'sk-t
 await page.fill('[data-key="userName"]', 'Florian');
 await page.locator('[data-key="userName"]').blur();
 await page.waitForTimeout(300);
+// Freigabe-Politik: Aufgaben sollen hier einmal nachfragen
+await page.selectOption('[data-approval="tasks"]', 'ask');
+await page.waitForTimeout(300);
+await page.locator('[data-approval="tasks"]').scrollIntoViewIfNeeded();
 await page.screenshot({ path: `${out}/2_einstellungen.png` });
 await page.click('#settingsSheet [data-close]');
 await page.screenshot({ path: `${out}/3_leer.png` });
@@ -37,6 +41,9 @@ await page.screenshot({ path: `${out}/4_vorschlaege.png` });
 await page.keyboard.press('Enter');
 await page.keyboard.type('bau einen Sternen-Button für den Nachthimmel');
 await page.keyboard.press('Enter');
+await page.waitForSelector('#approvals .approval', { timeout: 15000 });
+await page.screenshot({ path: `${out}/5_freigabe.png` });
+await page.click('#approvals [data-allow="1"]');
 await page.waitForTimeout(900);
 await page.screenshot({ path: `${out}/5_claude_schreibt.png` });
 await idle();

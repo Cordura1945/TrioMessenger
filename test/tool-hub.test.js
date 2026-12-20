@@ -186,7 +186,8 @@ test('no silent change of authentication method', () => {
   expect(() =>
     createGuardedClient(createDefaultRegistry(), {
       ...providerOptions,
-      authType: 'chatgpt',
+      // 'chatgpt' gibt es inzwischen (Abo-Anmeldung) – geprüft wird eine nicht registrierte Art.
+      authType: 'browser-cookie',
       requestApproval: async () => true,
     }),
   ).toThrow('Kein API-Wechsel');

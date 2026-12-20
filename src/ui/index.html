@@ -124,6 +124,15 @@ footer{padding:6px 8px calc(env(safe-area-inset-bottom) + 6px);background:var(--
 #mentionBox button:active,#mentionBox button.active{background:var(--panel2)}
 #mentionBox .avatar{width:28px;height:28px;font-size:13px}
 #mentionBox small{color:var(--muted);font-size:12.5px;margin-left:auto}
+#approvals{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}
+.approval{background:var(--panel);border:1px solid var(--warn-line);border-radius:14px;padding:10px 12px;box-shadow:var(--shadow)}
+.approval .atext{font-size:14.5px;line-height:1.35}
+.approval .atext small{display:block;color:var(--muted);font-size:12.5px;margin-top:3px}
+.approval details{margin-top:6px}
+.approval summary{font-size:12.5px;color:var(--muted)}
+.approval pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px ui-monospace,Menlo,monospace;background:var(--code-bg);border-radius:8px;padding:8px;max-height:220px;overflow:auto;margin:6px 0 0}
+.approval .abtn{display:flex;gap:8px;margin-top:9px}
+.approval .abtn button{flex:1;padding:9px 10px;font-size:15px}
 #pending{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 8px 46px;scrollbar-width:none}
 #pending::-webkit-scrollbar{display:none}
 .pend{position:relative;flex:none;width:78px;height:78px;border-radius:12px;background:var(--panel2);overflow:hidden;border:1px solid var(--line);display:flex;flex-direction:column;justify-content:flex-end}
@@ -238,6 +247,7 @@ table.usage td:first-child,table.usage th:first-child{text-align:left}
     </div>
     <footer>
       <div id="mentionBox" hidden></div>
+      <div id="approvals" hidden></div>
       <div id="pending" hidden></div>
       <div id="replyBar" hidden><div class="quote" id="replyQuote"></div><button type="button" id="replyCancel" aria-label="Antwort abbrechen">×</button></div>
       <form class="composer" id="composer">
@@ -298,7 +308,7 @@ const state = {
   messages: [], tasks: [], settings: null, agents: {}, order: [], credentials: {}, usage: {},
   busy: false, typing: null, drafts: {}, models: {}, replyTo: null, actionFor: null, unseen: 0,
   fileInfo: null, pending: [], deleted: new Set(), activity: {}, fileList: null,
-  login: {}, grokPoll: null,
+  login: {}, grokPoll: null, approvals: [],
 };
 
 function load(key) { try { return localStorage.getItem(key); } catch { return null; } }
@@ -392,7 +402,8 @@ function onMessage(m) {
     case 'session': state.token = m.token; save('trio.token', m.token); return;
     case 'init':
       state.authed = true;
-      Object.assign(state, { messages: m.messages, tasks: m.tasks, busy: m.busy, typing: m.typing, drafts: {}, fileInfo: m.files || null });
+      Object.assign(state, { messages: m.messages, tasks: m.tasks, busy: m.busy, typing: m.typing, drafts: {}, fileInfo: m.files || null, approvals: m.approvals || [] });
+      renderApprovals();
       $('attachBtn').hidden = !state.fileInfo;
       applySettings(m);
       showChat();
@@ -415,6 +426,11 @@ function onMessage(m) {
       return renderList(false);
     case 'activity': state.activity[m.agent] = m.text; return renderHeader();
     case 'files': state.fileList = m; return renderSettings();
+    case 'approval':
+      if (!state.approvals.some((a) => a.id === m.card.id)) state.approvals.push(m.card);
+      native({ type: 'haptic', style: 'heavy' });
+      return renderApprovals();
+    case 'approval_done': state.approvals = state.approvals.filter((a) => a.id !== m.id); return renderApprovals();
     case 'chatgpt_login': return onChatGPTLogin(m);
     case 'grok_login': return onGrokLogin(m);
     case 'file_deleted': state.deleted.add(m.id); return renderList(false);
@@ -627,6 +643,27 @@ function updateSend() {
   btn.disabled = mode === 'send' && (!hasText || uploading);
 }
 
+// ---------- Freigaben
+function renderApprovals() {
+  const box = $('approvals');
+  box.hidden = !state.approvals.length;
+  box.innerHTML = state.approvals.map((a) => {
+    const c = COLORS[a.agentId] || OTHER;
+    const cost = a.paid ? ` · Kosten: ${a.cost == null ? 'unbekannt' : `ca. ${a.cost} ${esc(a.currency)}`}` : '';
+    return `<div class="approval">
+      <div class="atext"><b style="color:${c.fg}">🔐 ${esc(a.who)}</b> möchte: ${esc(a.text)}<small>${a.target ? `Ziel: ${esc(a.target)}` : ''}${cost}</small></div>
+      ${a.details ? `<details><summary>Details ansehen</summary><pre>${esc(a.details)}</pre></details>` : ''}
+      <div class="abtn"><button class="secondary" type="button" data-decide="${esc(a.id)}" data-allow="0">Ablehnen</button><button class="primary" type="button" data-decide="${esc(a.id)}" data-allow="1">Erlauben</button></div>
+    </div>`;
+  }).join('');
+}
+$('approvals').onclick = (e) => {
+  const b = e.target.closest('[data-decide]');
+  if (!b) return;
+  b.disabled = true;
+  send({ type: 'approval_decide', id: b.dataset.decide, allow: b.dataset.allow === '1' });
+};
+
 // ---------- Anhänge
 $('attachBtn').onclick = () => $('filePicker').click();
 $('filePicker').onchange = () => {
@@ -820,6 +857,21 @@ function credentialBlock(name, label, hint, url, multiline) {
     <div class="hint">${url ? `<a href="${url}" target="_blank" rel="noopener">Hier bekommst du ihn</a> · ` : ''}Wird nur auf deinem Server gespeichert und nie wieder vollständig angezeigt.${c.set && c.source === 'app' ? ` <a href="#" data-cred-del="${name}">Entfernen</a>` : ''}</div>`;
 }
 
+function approvalsCard() {
+  const a = state.settings?.approvals;
+  if (!a) return '';
+  const sel = (key, options) => `<select class="field" data-approval="${key}">${options.map(([v, l]) => `<option value="${v}" ${a[key] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  const autoAsk = [['auto', 'Automatisch erlauben'], ['ask', 'Jedes Mal fragen']];
+  return `<div class="card"><h3>Freigaben <small>wann Trio dich fragt</small></h3>
+    <label class="lbl">Vor KI-Antworten</label>${sel('providerRequests', [['never', 'Nie fragen (empfohlen)'], ['turn', 'Einmal pro Antwort fragen'], ['always', 'Vor jeder Anfrage fragen (auch Werkzeug-Runden, Dateien)']])}
+    <label class="lbl">Aufgaben anlegen und ändern</label>${sel('tasks', autoAsk)}
+    <label class="lbl">Gedächtnis speichern</label>${sel('memory', autoAsk)}
+    <label class="lbl">GitHub-Änderungen (Pull Requests)</label>${sel('github', [['ask', 'Jedes Mal fragen'], ['auto', 'Automatisch erlauben']])}
+    <label class="lbl">Kostenpflichtige Extras</label>${sel('paid', [['ask', 'Jedes Mal fragen'], ['auto', 'Automatisch erlauben']])}
+    <div class="hint">Gefragt wird mit einer Karte über dem Eingabefeld („Erlauben“ / „Ablehnen“). Ohne Antwort gilt nach 10 Minuten: abgelehnt. Auf den Hauptbranch schreiben die KIs nie.</div>
+  </div>`;
+}
+
 function filesCard() {
   const usage = state.fileList?.usage || state.fileUsage;
   if (!usage) return '';
@@ -945,6 +997,7 @@ function renderSettings() {
       <label class="lbl">Höchstlänge einer Antwort (Tokens)</label><input class="field" type="number" min="256" max="32000" step="256" data-key="maxTokens" data-number value="${s.maxTokens}">
       <div class="hint">Das Limit schützt vor endlosen Diskussionen und hohen Kosten. Während die KIs schreiben, wird der Senden-Knopf zum Stopp-Knopf.</div>
     </div>
+    ${approvalsCard()}
     ${filesCard()}
     <div class="card"><h3>Verbrauch <small>Tokens rein / raus</small></h3>
       <table class="usage"><tr><th></th><th>Heute</th><th>30 Tage</th></tr>${usageRows}</table>
@@ -967,6 +1020,8 @@ $('settingsBody').addEventListener('change', (e) => {
   if (el.dataset.key) {
     const value = el.dataset.number !== undefined ? Number(el.value) : el.value;
     send({ type: 'settings', settings: { [el.dataset.key]: value } });
+  } else if (el.dataset.approval) {
+    send({ type: 'settings', settings: { approvals: { [el.dataset.approval]: el.value } } });
   } else if (el.dataset.agent) {
     const value = el.type === 'checkbox' ? el.checked : el.value;
     send({ type: 'settings', settings: { agents: { [el.dataset.agent]: { [el.dataset.field]: value } } } });

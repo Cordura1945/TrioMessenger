@@ -33,10 +33,14 @@ export class ClientRegistry {
     return [...this.entries.keys()].filter((k) => k.startsWith(`${provider}:`)).map((k) => k.split(':')[1]);
   }
 
-  create({ provider, authType = 'apiKey', model, credentials, fetchImpl }) {
+  /**
+   * @param {Function} [o.authFetchImpl]  fetch für die Anmeldung (Token erneuern); Standard: fetchImpl.
+   *        Getrennt, damit z. B. eine Freigabe-Prüfung nur Anbieteranfragen abfängt, nicht das Erneuern.
+   */
+  create({ provider, authType = 'apiKey', model, credentials, fetchImpl, authFetchImpl }) {
     const entry = this.entries.get(`${provider}:${authType}`) || this.entries.get(`${provider}:apiKey`);
     if (!entry) throw new Error(`Kein Client für ${provider} (${authType}) registriert.`);
-    const auth = entry.createAuth({ credentials, fetchImpl });
+    const auth = entry.createAuth({ credentials, fetchImpl: authFetchImpl || fetchImpl });
     return { auth, client: entry.createClient({ model, auth, fetchImpl }) };
   }
 }
