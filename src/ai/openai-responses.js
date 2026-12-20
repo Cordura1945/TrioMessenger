@@ -81,6 +81,10 @@ export class OpenAIResponsesClient extends AIClient {
     });
 
     let final = null;
+    // Mit store:false (Abo) kann response.completed ohne output kommen – deshalb die
+    // fertigen Einträge und den gestreamten Text unterwegs mitschreiben.
+    const items = [];
+    let streamed = '';
     for await (const { data } of readServerSentEvents(response)) {
       if (data === '[DONE]') break;
       let event;
@@ -91,7 +95,13 @@ export class OpenAIResponsesClient extends AIClient {
       }
       switch (event.type) {
         case 'response.output_text.delta':
-          if (event.delta) yield { type: 'text', delta: event.delta };
+          if (event.delta) {
+            streamed += event.delta;
+            yield { type: 'text', delta: event.delta };
+          }
+          break;
+        case 'response.output_item.done':
+          if (event.item) items[Number.isInteger(event.output_index) ? event.output_index : items.length] = event.item;
           break;
         case 'response.output_item.added':
           if (ACTIVITY[event.item?.type]) yield { type: 'activity', text: ACTIVITY[event.item.type] };
@@ -109,8 +119,11 @@ export class OpenAIResponsesClient extends AIClient {
       }
     }
     if (!final) throw new Error(`${this.provider}: Antwort unvollständig.`);
+    if (!(Array.isArray(final.output) && final.output.length) && items.length) final = { ...final, output: items.filter(Boolean) };
 
-    yield { type: 'done', response: await this.#fromResponse(final, base, headers) };
+    const result = await this.#fromResponse(final, base, headers);
+    if (!result.text && streamed.trim()) result.text = streamed.trim();
+    yield { type: 'done', response: result };
   }
 
   async #fromResponse(res, base, headers) {

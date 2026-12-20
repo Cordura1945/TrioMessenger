@@ -33,7 +33,11 @@ await page.screenshot({ path: `${out}/2_einstellungen.png` });
 await page.click('#settingsSheet [data-close]');
 await page.screenshot({ path: `${out}/3_leer.png` });
 
-// @-Vorschläge
+// @-Leiste und @-Vorschläge
+await page.click('#chips >> text=@Grok');
+const afterChip = await page.inputValue('#input');
+if (afterChip !== '@Grok ') throw new Error('@-Leiste: ' + afterChip);
+await page.fill('#input', '');
 await page.click('#input');
 await page.keyboard.type('@Cl');
 await page.waitForSelector('#mentionBox:not([hidden])');

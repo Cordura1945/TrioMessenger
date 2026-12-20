@@ -168,3 +168,37 @@ describe('Grok-Abo (Gerätecode)', () => {
     expect(JSON.parse(await t.room.credentials.get('xai:session')).baseUrl).toBe('https://cli-chat-proxy.grok.com/v1');
   });
 });
+
+describe('Abo-Modus: response.completed ohne output', () => {
+  const ev = (o) => `event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`;
+  const sse = (events) => new Response(events.map(ev).join(''), { headers: { 'content-type': 'text/event-stream' } });
+  const auth = { getRequestAuth: async () => ({ headers: { authorization: 'Bearer t' } }) };
+
+  test('Text und Werkzeugaufrufe kommen aus output_item.done', async () => {
+    const fetchImpl = mockFetch({
+      openai: [() => sse([
+        { type: 'response.output_text.delta', delta: 'Hi' },
+        { type: 'response.output_text.delta', delta: ' Florian!' },
+        { type: 'response.output_item.done', output_index: 0, item: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Hi Florian!' }] } },
+        { type: 'response.output_item.done', output_index: 1, item: { type: 'function_call', id: 'fc1', call_id: 'c1', name: 'task_create', arguments: '{"title":"x"}' } },
+        { type: 'response.completed', response: { id: 'r', status: 'completed', output: [], usage: { input_tokens: 3, output_tokens: 4 } } },
+      ])],
+    });
+    const client = new OpenAIResponsesClient({ provider: 'ChatGPT', baseUrl: 'https://api.openai.com/v1', model: 'm', auth, fetchImpl, plan: true });
+    let res;
+    for await (const e of client.streamMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }] })) if (e.type === 'done') res = e.response;
+    expect(res.text).toBe('Hi Florian!');
+    expect(res.toolCalls).toEqual([{ id: 'c1', name: 'task_create', args: { title: 'x' } }]);
+    expect(res.raw.output.map((i) => i.type)).toEqual(['message', 'function_call']);
+  });
+
+  test('nur gestreamter Text: Antwort geht nicht verloren', async () => {
+    const fetchImpl = mockFetch({
+      openai: [() => sse([{ type: 'response.output_text.delta', delta: 'Hi' }, { type: 'response.completed', response: { id: 'r', status: 'completed' } }])],
+    });
+    const client = new OpenAIResponsesClient({ provider: 'ChatGPT', baseUrl: 'https://api.openai.com/v1', model: 'm', auth, fetchImpl, plan: true });
+    let res;
+    for await (const e of client.streamMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }] })) if (e.type === 'done') res = e.response;
+    expect(res.text).toBe('Hi');
+  });
+});

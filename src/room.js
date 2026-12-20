@@ -722,7 +722,11 @@ export class Room extends DurableObject {
 
     const text = cleanReply(segments.join('\n\n'), agentId);
     this.broadcast({ type: 'draft', agent: agentId, text: '' });
-    if (!outFiles.length && (!text || text.replace(PASS_TOKEN, '').trim() === '')) return handoffs;
+    if (!outFiles.length && !text) {
+      this.addEvent(`⚠️ ${agent.name} hat eine leere Antwort geschickt. Schreib einfach noch einmal.`, 'error');
+      return handoffs;
+    }
+    if (!outFiles.length && text.replace(PASS_TOKEN, '').trim() === '') return handoffs;
 
     this.addMessage(agentId, text.replace(PASS_TOKEN, '').trim(), 'chat', outFiles);
     for (const id of findMentions(text)) handoffs.add(id);
