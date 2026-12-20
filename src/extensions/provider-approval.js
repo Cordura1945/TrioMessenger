@@ -96,7 +96,8 @@ export function createGuardedClient(
     return fetchImpl(url, { ...init, redirect: 'error' });
   }
 
-  const result = registry.create({ provider, authType, model, credentials, fetchImpl: guardedFetch });
+  // authFetchImpl: Token-Erneuerung der Abo-Anmeldungen läuft ohne Freigabekarte (Claude, siehe PR #7).
+  const result = registry.create({ provider, authType, model, credentials, fetchImpl: guardedFetch, authFetchImpl: fetchImpl });
   if (result.auth.type !== authType) throw new Error('Abweichende Anmeldeart gesperrt.');
   return result;
 }

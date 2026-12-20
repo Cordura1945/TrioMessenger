@@ -7,6 +7,10 @@ import { DurableObject } from 'cloudflare:workers';
 import { AGENT_ORDER, AGENTS, findMentions } from './agents.js';
 import { PROVIDER_INFO, createDefaultRegistry } from './ai/registry.js';
 import { CREDENTIAL_NAMES, CredentialStore } from './auth/credentials.js';
+import { GROK_CREDENTIAL, pollGrokDeviceLogin, startGrokDeviceLogin } from './auth/grok-session.js';
+import { CHATGPT_CREDENTIAL, CHATGPT_REDIRECT_URI, ChatGPTPlanAuthProvider, finishChatGPTLogin, revokeChatGPTSession, startChatGPTLogin } from './auth/openai-oauth.js';
+import { createGuardedClient } from './extensions/provider-approval.js';
+import { createToolHub } from './extensions/tool-hub.js';
 import { FileStore } from './files.js';
 import { PASS_TOKEN, buildSystemPrompt, buildTranscript, cleanReply } from './prompt.js';
 import { equalStrings, hashPassword, randomToken, sha256Hex, verifyPassword } from './security.js';
@@ -21,6 +25,16 @@ const DRAFT_INTERVAL_MS = 120;
 /** Größte Datei, die direkt an eine KI geht (ausgehende Anfragen eines Durable Objects: max. 100 MiB). */
 export const AI_FILE_MAX_BYTES = 99 * 1024 * 1024;
 const AI_FILES_PER_TURN = 10;
+/** So lange wartet eine Freigabekarte (Florian ist oft nur am Handy). */
+const APPROVAL_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Freigabe-Politik (Einstellungen → Freigaben):
+ *   providerRequests: 'never' | 'turn' | 'always'  – vor KI-Anfragen fragen?
+ *   tasks / memory / github / paid: 'auto' | 'ask'  – Werkzeuge der KIs
+ */
+export const DEFAULT_APPROVALS = { providerRequests: 'never', tasks: 'auto', memory: 'auto', github: 'ask', paid: 'ask' };
+const APPROVAL_CHOICES = { providerRequests: ['never', 'turn', 'always'], tasks: ['auto', 'ask'], memory: ['auto', 'ask'], github: ['auto', 'ask'], paid: ['auto', 'ask'] };
 
 export const DEFAULT_SETTINGS = {
   userName: '',
@@ -30,6 +44,7 @@ export const DEFAULT_SETTINGS = {
   responders: 'alle',
   maxTurns: 6,
   maxTokens: 4096,
+  approvals: DEFAULT_APPROVALS,
   agents: Object.fromEntries(
     Object.values(AGENTS).map((a) => [a.id, { enabled: true, model: a.defaultModel, role: a.role, authType: 'apiKey' }]),
   ),
@@ -70,10 +85,11 @@ export class Room extends DurableObject {
       },
       env,
     );
-    this.registry = createDefaultRegistry({ chatgptOAuth: env.TRIO_CHATGPT_OAUTH === '1' });
+    this.registry = createDefaultRegistry({ chatgptOAuth: env.TRIO_CHATGPT_OAUTH !== '0' });
     this.fetchImpl = undefined; // für Tests austauschbar
 
     this.queue = [];
+    this.approvals = new Map();
     this.running = false;
     this.abort = null;
     this.stopRequested = false;
@@ -196,6 +212,7 @@ export class Room extends DurableObject {
       busy: this.running,
       typing: this.typing,
       files: this.files.info,
+      approvals: [...this.approvals.values()].map((a) => a.card),
     });
   }
 
@@ -293,6 +310,25 @@ export class Room extends DurableObject {
         return this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
       case 'models':
         return this.sendModels(ws, msg.agent);
+      case 'approval_decide': {
+        const pending = this.approvals.get(String(msg.id || ''));
+        if (pending) pending.finish(msg.allow === true);
+        return undefined;
+      }
+      case 'chatgpt_login_start':
+        return this.chatgptLoginStart(ws);
+      case 'chatgpt_login_finish':
+        return this.chatgptLoginFinish(ws, String(msg.url || ''));
+      case 'chatgpt_logout':
+        return this.chatgptLogout();
+      case 'grok_login_start':
+        return this.grokLoginStart(ws);
+      case 'grok_login_poll':
+        return this.grokLoginPoll(ws);
+      case 'grok_logout':
+        await this.credentials.delete(GROK_CREDENTIAL);
+        this.saveSettings({ agents: { grok: { authType: 'apiKey' } } });
+        return this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
       case 'files_list':
         return this.send(ws, { type: 'files', usage: this.files.usage(), info: this.files.info, files: this.files.list() });
       case 'file_delete': {
@@ -311,6 +347,124 @@ export class Room extends DurableObject {
         return this.send(ws, { type: 'auth_required', setup: false });
       default:
         return undefined;
+    }
+  }
+
+  // ---------------------------------------------------------------- Abo-Anmeldungen
+
+  get http() {
+    return this.fetchImpl || ((...args) => fetch(...args));
+  }
+
+  getKey(key) {
+    try {
+      return JSON.parse(this.sql.exec('SELECT value FROM settings WHERE key = ?', key).toArray()[0]?.value || 'null');
+    } catch {
+      return null;
+    }
+  }
+
+  setKey(key, value) {
+    if (value == null) return this.sql.exec('DELETE FROM settings WHERE key = ?', key);
+    this.sql.exec('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, JSON.stringify(value));
+  }
+
+  /** Feste ext_agent_host_id dieses Servers (für das ChatGPT-Abo). */
+  hostId() {
+    let id = this.getKey('chatgpt:host_id');
+    if (!id) {
+      id = `urn:uuid:${crypto.randomUUID()}`;
+      this.setKey('chatgpt:host_id', id);
+    }
+    return id;
+  }
+
+  async chatgptLoginStart(ws) {
+    try {
+      const existing = await new ChatGPTPlanAuthProvider({ credentials: this.credentials }).load();
+      const { url, pending } = await startChatGPTLogin({ hostId: this.hostId(), clientId: existing?.clientId, loginHint: existing?.email || undefined });
+      this.setKey('login:chatgpt', pending);
+      this.send(ws, { type: 'chatgpt_login', step: 'open', url, redirect: CHATGPT_REDIRECT_URI });
+    } catch (error) {
+      this.send(ws, { type: 'chatgpt_login', step: 'error', error: error.message });
+    }
+  }
+
+  async chatgptLoginFinish(ws, callbackUrl) {
+    try {
+      const session = await finishChatGPTLogin({
+        callbackUrl,
+        pending: this.getKey('login:chatgpt'),
+        hostId: this.hostId(),
+        fetchImpl: this.http,
+        ...(this.verifyIdToken ? { verifyIdToken: this.verifyIdToken } : {}),
+      });
+      this.setKey('login:chatgpt', null);
+      await this.credentials.set(CHATGPT_CREDENTIAL, JSON.stringify(session));
+      this.saveSettings({ agents: { chatgpt: { authType: 'chatgpt', enabled: true } } });
+      await this.pickModelAfterLogin('chatgpt');
+      this.send(ws, { type: 'chatgpt_login', step: 'done', email: session.email });
+      this.addEvent(`✅ ChatGPT läuft jetzt über dein ChatGPT-Abo${session.email ? ` (${session.email})` : ''}.`);
+      this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
+    } catch (error) {
+      this.send(ws, { type: 'chatgpt_login', step: 'error', error: error.message });
+    }
+  }
+
+  async chatgptLogout() {
+    const auth = new ChatGPTPlanAuthProvider({ credentials: this.credentials });
+    const session = await auth.load();
+    if (session) await revokeChatGPTSession(session, this.http);
+    // client_id und Host-ID bleiben, damit eine neue Anmeldung dieselbe Registrierung nutzt.
+    if (session?.clientId) await this.credentials.set(CHATGPT_CREDENTIAL, JSON.stringify({ clientId: session.clientId, email: session.email }));
+    else await this.credentials.delete(CHATGPT_CREDENTIAL);
+    this.saveSettings({ agents: { chatgpt: { authType: 'apiKey' } } });
+    this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
+  }
+
+  async grokLoginStart(ws) {
+    try {
+      const { show, pending } = await startGrokDeviceLogin(this.http);
+      this.setKey('login:grok', pending);
+      this.send(ws, { type: 'grok_login', step: 'code', ...show });
+    } catch (error) {
+      this.send(ws, { type: 'grok_login', step: 'error', error: error.message });
+    }
+  }
+
+  async grokLoginPoll(ws) {
+    const pending = this.getKey('login:grok');
+    if (!pending) return this.send(ws, { type: 'grok_login', step: 'error', error: 'Keine Anmeldung offen – bitte neu starten.' });
+    if (Date.now() - pending.lastPoll < pending.interval * 1000 - 500) return this.send(ws, { type: 'grok_login', step: 'pending' });
+    pending.lastPoll = Date.now();
+    this.setKey('login:grok', pending);
+    try {
+      const result = await pollGrokDeviceLogin(pending, this.http);
+      if (result.status === 'pending') {
+        this.setKey('login:grok', { ...pending, interval: result.interval });
+        return this.send(ws, { type: 'grok_login', step: 'pending', interval: result.interval });
+      }
+      this.setKey('login:grok', null);
+      await this.credentials.set(GROK_CREDENTIAL, JSON.stringify(result.session));
+      this.saveSettings({ agents: { grok: { authType: 'session', enabled: true } } });
+      await this.pickModelAfterLogin('grok');
+      this.send(ws, { type: 'grok_login', step: 'done', email: result.session.email });
+      this.addEvent(`✅ Grok läuft jetzt über dein Grok-Abo${result.session.email ? ` (${result.session.email})` : ''}.`);
+      this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
+    } catch (error) {
+      this.setKey('login:grok', null);
+      this.send(ws, { type: 'grok_login', step: 'error', error: error.message });
+    }
+  }
+
+  /** Nach der Anmeldung ein Modell wählen, das das Konto wirklich hat. */
+  async pickModelAfterLogin(agentId) {
+    try {
+      const models = await this.clientFor(agentId).client.getModels();
+      const current = this.settings().agents[agentId].model;
+      if (models.length && !models.includes(current)) this.saveSettings({ agents: { [agentId]: { model: models[0] } } });
+    } catch {
+      // Modellliste nicht verfügbar – Einstellung bleibt
     }
   }
 
@@ -376,6 +530,7 @@ export class Room extends DurableObject {
   }
 
   stop() {
+    for (const pending of [...this.approvals.values()]) pending.finish(false);
     if (!this.running) return;
     this.stopRequested = true;
     this.queue = [];
@@ -383,14 +538,64 @@ export class Room extends DurableObject {
     this.addEvent('⏹ Gestoppt.');
   }
 
-  clientFor(agentId) {
+  /**
+   * Client für ein Mitglied. Mit Freigabe-Politik 'turn' oder 'always' läuft jede Anbieteranfrage
+   * über createGuardedClient (PR #7); 'never' (Standard) fragt nicht.
+   */
+  clientFor(agentId, { approvals, signal } = {}) {
     const config = this.settings().agents[agentId];
-    return this.registry.create({
-      provider: AGENTS[agentId].provider,
-      authType: config.authType,
-      model: config.model,
-      credentials: this.credentials,
-      fetchImpl: this.fetchImpl,
+    const mode = approvals?.providerRequests || 'never';
+    const base = { authType: config.authType, model: config.model, credentials: this.credentials };
+    if (mode === 'never') return this.registry.create({ provider: AGENTS[agentId].provider, ...base, fetchImpl: this.fetchImpl });
+    let approvedThisTurn = false;
+    return createGuardedClient(this.registry, {
+      agentId,
+      ...base,
+      fetchImpl: this.http,
+      ttlMs: APPROVAL_TTL_MS,
+      requestApproval: async (card, approvalSignal) => {
+        if (mode === 'turn' && approvedThisTurn) return { id: card.id, allow: true };
+        const answer = await this.requestApproval(card, approvalSignal || signal);
+        if (answer.allow) approvedThisTurn = true;
+        return answer;
+      },
+    });
+  }
+
+  /** Werkzeug über den Hub: prüfen, ggf. freigeben lassen (oder laut Politik automatisch), ausführen. */
+  async runTool(hub, agentId, call, context, approvals) {
+    const verdict = hub.check(agentId, call);
+    if (verdict.deny) return verdict.deny;
+    if (verdict.approval) {
+      const card = verdict.approval;
+      const answer = approvalCategory(card, approvals) === 'auto' ? { id: card.id, allow: true } : await this.requestApproval(card, context.signal);
+      const allowed = answer?.id === card.id && answer.allow === true;
+      if (!hub.decide(card.id, allowed) || !allowed) return 'Keine Freigabe.';
+    }
+    return hub.run(call, context);
+  }
+
+  /** Zeigt Florian eine Freigabekarte und wartet auf „Erlauben“/„Ablehnen“ (Frist, Stopp = abgelehnt). */
+  requestApproval(card, signal) {
+    return new Promise((resolve) => {
+      const shown = publicCard(card);
+      let timer = null;
+      const onAbort = () => finish(false);
+      const finish = (allow) => {
+        if (!this.approvals.has(card.id)) return;
+        this.approvals.delete(card.id);
+        clearTimeout(timer);
+        signal?.removeEventListener?.('abort', onAbort);
+        this.broadcast({ type: 'approval_done', id: card.id, allow });
+        this.addEvent(`${allow ? '✅ Erlaubt' : '⛔ Nicht erlaubt'}: ${shown.who} – ${shown.text}`);
+        resolve({ id: card.id, allow });
+      };
+      this.approvals.set(card.id, { card: shown, finish });
+      timer = setTimeout(() => finish(false), Math.max(1000, (card.expiresAt || Date.now() + APPROVAL_TTL_MS) - Date.now()));
+      if (signal?.aborted) return finish(false);
+      signal?.addEventListener?.('abort', onAbort, { once: true });
+      this.addEvent(`🔐 ${shown.who} braucht deine Freigabe: ${shown.text}`);
+      this.broadcast({ type: 'approval', card: shown });
     });
   }
 
@@ -399,7 +604,9 @@ export class Room extends DurableObject {
     const agent = AGENTS[agentId];
     const settings = this.settings();
     const handoffs = new Set();
-    const { auth, client } = this.clientFor(agentId);
+    this.abort = new AbortController();
+    const signal = this.abort.signal;
+    const { auth, client } = this.clientFor(agentId, { approvals: settings.approvals, signal });
 
     if (!(await auth.isConfigured())) {
       const note = `🔑 ${agent.name} hat noch keinen Zugang. Trag ihn unter Einstellungen → ${agent.name} ein.`;
@@ -408,9 +615,15 @@ export class Room extends DurableObject {
     }
 
     const github = await this.githubConfig();
-    const tools = [...taskTools(), ...(github ? githubTools() : [])];
+    const hub = createToolHub({
+      tools: [...taskTools(), ...(github ? githubTools() : [])],
+      policy: { githubRepo: github?.repo, currency: 'USD' },
+      ttlMs: APPROVAL_TTL_MS,
+    });
+    const tools = hub.list(agentId);
     const toolContext = {
       agentId,
+      signal,
       agentName: agent.name,
       github,
       fetchImpl: this.fetchImpl,
@@ -433,7 +646,6 @@ export class Room extends DurableObject {
     let state = this.agentState(agentId);
     const outFiles = [];
 
-    this.abort = new AbortController();
     this.setTyping(agentId);
     const segments = [];
     let lastDraft = 0;
@@ -474,10 +686,9 @@ export class Room extends DurableObject {
 
         messages.push({ role: 'assistant', content: response.text, toolCalls: response.toolCalls, raw: response.raw });
         for (const call of response.toolCalls) {
-          const tool = tools.find((t) => t.name === call.name);
           let result;
           try {
-            result = tool ? await tool.run(call.args || {}, toolContext) : `Unbekanntes Werkzeug: ${call.name}`;
+            result = await this.runTool(hub, agentId, call, toolContext, settings.approvals);
           } catch (error) {
             result = `Fehler: ${error.message}`;
           }
@@ -487,6 +698,7 @@ export class Room extends DurableObject {
       }
     } catch (error) {
       this.broadcast({ type: 'draft', agent: agentId, text: '' });
+      hub.cancel(agentId);
       if (this.stopRequested || error.name === 'AbortError') return new Set();
       this.addEvent(`⚠️ ${error.message}`, 'error');
       return new Set();
@@ -624,7 +836,7 @@ export class Room extends DurableObject {
     }
     const agents = {};
     for (const id of Object.keys(AGENTS)) agents[id] = { ...DEFAULT_SETTINGS.agents[id], ...(saved.agents?.[id] || {}) };
-    return { ...DEFAULT_SETTINGS, ...saved, agents };
+    return { ...DEFAULT_SETTINGS, ...saved, approvals: { ...DEFAULT_APPROVALS, ...(saved.approvals || {}) }, agents };
   }
 
   promptSettings(settings) {
@@ -643,6 +855,10 @@ export class Room extends DurableObject {
     if (patch.responders === 'alle' || AGENTS[patch.responders]) next.responders = patch.responders;
     if (Number.isFinite(patch.maxTurns)) next.maxTurns = Math.max(1, Math.min(20, Math.round(patch.maxTurns)));
     if (Number.isFinite(patch.maxTokens)) next.maxTokens = Math.max(256, Math.min(32_000, Math.round(patch.maxTokens)));
+    if (patch.approvals && typeof patch.approvals === 'object') {
+      next.approvals = { ...current.approvals };
+      for (const [key, value] of Object.entries(patch.approvals)) if (APPROVAL_CHOICES[key]?.includes(value)) next.approvals[key] = value;
+    }
     if (patch.agents && typeof patch.agents === 'object') {
       for (const [id, p] of Object.entries(patch.agents)) {
         if (!AGENTS[id] || !p) continue;
@@ -718,6 +934,38 @@ export class Room extends DurableObject {
       }
     }
   }
+}
+
+/** Welche Regel gilt für diese Karte? 'auto' = ohne Nachfrage erlauben. */
+export function approvalCategory(card, approvals = DEFAULT_APPROVALS) {
+  if (card.paid) return approvals.paid === 'auto' ? 'auto' : 'ask';
+  if (card.name.startsWith('task_')) return approvals.tasks;
+  if (card.name.startsWith('memory_')) return approvals.memory;
+  if (card.name.startsWith('repo_')) return approvals.github;
+  return 'ask';
+}
+
+/** Was die Oberfläche sehen darf – Details nur als Text, gekürzt. */
+function publicCard(card) {
+  let details = '';
+  try {
+    details = typeof card.details === 'string' ? card.details : JSON.stringify(card.details, null, 2);
+  } catch {
+    details = '';
+  }
+  return {
+    id: card.id,
+    agentId: card.agentId,
+    who: AGENTS[card.agentId]?.name || card.agentId,
+    name: card.name,
+    text: String(card.text || card.name).slice(0, 300),
+    target: card.target || null,
+    paid: Boolean(card.paid),
+    cost: card.cost ?? null,
+    currency: card.currency || 'USD',
+    expiresAt: card.expiresAt || null,
+    details: details.length > 4000 ? `${details.slice(0, 4000)}\n…` : details,
+  };
 }
 
 function fileRef(meta) {

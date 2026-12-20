@@ -130,19 +130,20 @@ describe('Registry und Anmeldung', () => {
     expect(fetchImpl.calls[0].body.tools.map((t) => t.type)).toEqual(['web_search', 'x_search', 'code_interpreter']);
   });
 
-  test('Grok mit Session: eigener Auth-Provider, Session-Client-Steckplatz', async () => {
+  test('Grok mit Abo: Gerätecode-Provider, Responses-Client, auth.json-Format', async () => {
     const registry = createDefaultRegistry();
     expect(registry.authTypes('xai')).toEqual(['apiKey', 'session']);
+    expect(registry.authTypes('openai')).toEqual(['apiKey', 'chatgpt']);
     expect(registry.authTypes('anthropic')).toEqual(['apiKey']);
-    const credentials = memoryStore({ GROK_AUTH_JSON: JSON.stringify({ accessToken: 'tok', cookies: { sso: 'abc', lang: 'de' }, baseUrl: 'https://example.invalid/api' }) });
-    const { auth, client } = registry.create({ provider: 'xai', authType: 'session', model: 'grok', credentials });
-    expect(auth).toBeInstanceOf(SessionAuthProvider);
+    const authJson = { 'https://auth.x.ai::b1a00492': { key: 'tok-abc', refresh_token: 'r1', expires_at: Math.floor(Date.now() / 1000) + 7200 } };
+    const fetchImpl = mockFetch({ xai: [() => responsesStream({ text: 'Abo läuft.' })] });
+    const { auth, client } = registry.create({ provider: 'xai', authType: 'session', model: 'grok-4.7', credentials: memoryStore({ GROK_AUTH_JSON: JSON.stringify(authJson) }), fetchImpl });
     expect(client).toBeInstanceOf(GrokSessionClient);
     expect(await auth.isConfigured()).toBe(true);
-    const req = await auth.getRequestAuth();
-    expect(req.headers).toEqual({ authorization: 'Bearer tok', cookie: 'sso=abc; lang=de' });
-    expect(req.baseUrl).toBe('https://example.invalid/api');
-    await expect(client.sendMessage({ system: '', messages: [] })).rejects.toThrow('noch nicht eingebaut');
+    const res = await collect(client.streamMessage({ system: 's', messages: [{ role: 'user', content: 'x' }] }));
+    expect(res.text).toBe('Abo läuft.');
+    expect(fetchImpl.calls[0].url).toBe('https://api.x.ai/v1/responses');
+    expect(fetchImpl.calls[0].headers.authorization).toBe('Bearer tok-abc');
   });
 
   test('Unbekannte Anmeldeart fällt auf API-Key zurück', () => {

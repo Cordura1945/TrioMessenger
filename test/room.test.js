@@ -134,19 +134,16 @@ describe('Gruppenchat', () => {
     expect(msgs.some((m) => m.kind === 'error')).toBe(false);
   });
 
-  test('Einstellungen: Grok auf Session umstellen nutzt den Session-Steckplatz', async () => {
+  test('Einstellungen: Grok auf Abo umstellen ohne Anmeldung → klarer Hinweis', async () => {
     const t = await loggedIn({});
     await t.say(t.ws, { type: 'settings', settings: { agents: { grok: { authType: 'session' } } } });
-    let payload = t.ws.of('settings').at(-1);
+    const payload = t.ws.of('settings').at(-1);
     expect(payload.settings.agents.grok.authType).toBe('session');
     expect(payload.agents.grok.ready).toBe(false);
-    await t.say(t.ws, { type: 'credential_set', name: 'xai:session', value: '{"accessToken":"abc"}' });
-    payload = t.ws.of('settings').at(-1);
-    expect(payload.agents.grok.authStatus).toBe('Session hinterlegt');
+    expect(payload.agents.grok.authStatus).toBe('Grok-Abo: nicht angemeldet');
     await t.say(t.ws, { type: 'send', text: '@Grok hallo' });
     await t.idle();
-    const err = t.ws.of('message').map((m) => m.message).find((m) => m.kind === 'error');
-    expect(err.text).toContain('Grok über Session ist vorbereitet');
+    expect(t.ws.of('message').map((m) => m.message).some((m) => m.text.includes('Grok hat noch keinen Zugang'))).toBe(true);
     expect(t.fetchImpl.calls).toHaveLength(0);
   });
 });
