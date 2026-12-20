@@ -1,5 +1,5 @@
 // Einstieg des Workers: liefert die App aus und leitet den Chat an den Chatraum weiter.
-import { ICON_SVG, iconPng } from './icon.js';
+import { ICON_SIZES, iconPng } from './icon.js';
 import { UI_HTML } from './ui.generated.js';
 
 export { Room } from './room.js';
@@ -10,12 +10,9 @@ const MANIFEST = JSON.stringify({
   description: 'Gruppenchat mit Claude, ChatGPT und Grok',
   start_url: '/',
   display: 'standalone',
-  background_color: '#11141b',
-  theme_color: '#11141b',
-  icons: [
-    { src: '/icon-180.png', sizes: '180x180', type: 'image/png' },
-    { src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' },
-  ],
+  background_color: '#171a22',
+  theme_color: '#171a22',
+  icons: ICON_SIZES.map((s) => ({ src: `/icon-${s}.png`, sizes: `${s}x${s}`, type: 'image/png' })),
 });
 
 function securityHeaders(host) {
@@ -56,14 +53,14 @@ export default {
         return new Response(UI_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', ...securityHeaders(url.host) } });
       case '/manifest.webmanifest':
         return new Response(MANIFEST, { headers: { 'content-type': 'application/manifest+json' } });
-      case '/icon.svg':
-        return new Response(ICON_SVG, { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' } });
       case '/health':
         return env.ROOM.get(env.ROOM.idFromName('main')).fetch(new Request(new URL('/health', url)));
-      case '/icon-180.png':
-        return new Response(await iconPng(), { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' } });
-      default:
+      default: {
+        const icon = url.pathname.match(/^\/icon-(\d+)\.png$/);
+        const png = icon && iconPng(Number(icon[1]));
+        if (png) return new Response(png, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' } });
         return new Response('Nicht gefunden', { status: 404 });
+      }
     }
   },
 };

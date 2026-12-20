@@ -324,7 +324,8 @@ export class Room extends DurableObject {
     const { auth, client } = this.clientFor(agentId);
 
     if (!(await auth.isConfigured())) {
-      this.addEvent(`🔑 ${agent.name} hat noch keinen Zugang. Trag ihn unter Einstellungen → ${agent.name} ein.`);
+      const note = `🔑 ${agent.name} hat noch keinen Zugang. Trag ihn unter Einstellungen → ${agent.name} ein.`;
+      if (this.recentMessages(1)[0]?.text !== note) this.addEvent(note);
       return handoffs;
     }
 

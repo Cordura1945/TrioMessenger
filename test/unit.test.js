@@ -208,3 +208,10 @@ describe('Responses API (ChatGPT, Grok)', () => {
     expect(new TextDecoder().decode(res.files[0].bytes)).toBe('PNGDATA');
   });
 });
+
+describe('Erwähnungen', () => {
+  test('zitierte Zeilen beim Antworten zählen nicht', () => {
+    expect(findMentions('> ChatGPT: Ideen … @Grok, passt das?\n\n@ChatGPT bitte ohne Glitzer')).toEqual(['chatgpt']);
+    expect(findMentions('@alle los')).toEqual(['chatgpt', 'grok', 'claude']);
+  });
+});
