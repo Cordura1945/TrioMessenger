@@ -20,6 +20,7 @@ import { taskTools } from './tools/tasks.js';
 
 const HISTORY_FOR_CLIENTS = 300;
 const HISTORY_FOR_AGENTS = 80;
+export const MAX_CHATS = 10;
 const MAX_TOOL_ROUNDS = 8;
 const SESSION_DAYS = 90;
 const DRAFT_INTERVAL_MS = 120;
@@ -57,6 +58,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS credentials (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, created INTEGER NOT NULL, expires INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS chats (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, members TEXT NOT NULL, created INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS usage (agent TEXT NOT NULL, day TEXT NOT NULL, input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, replies INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (agent, day))`,
 ];
 
@@ -65,10 +67,16 @@ export class Room extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     for (const statement of SCHEMA) this.sql.exec(statement);
-    try {
-      this.sql.exec("ALTER TABLE messages ADD COLUMN files TEXT NOT NULL DEFAULT '[]'");
-    } catch {
-      // Spalte gibt es schon
+    for (const statement of ["ALTER TABLE messages ADD COLUMN files TEXT NOT NULL DEFAULT '[]'", 'ALTER TABLE messages ADD COLUMN chat_id INTEGER NOT NULL DEFAULT 1']) {
+      try {
+        this.sql.exec(statement);
+      } catch {
+        // Spalte gibt es schon
+      }
+    }
+    // Der erste Chat (bisheriger Verlauf) heißt „Trio“ und hat alle Mitglieder.
+    if (!this.sql.exec('SELECT id FROM chats LIMIT 1').toArray().length) {
+      this.sql.exec('INSERT INTO chats (id, name, members, created) VALUES (1, ?, ?, ?)', 'Trio', JSON.stringify(AGENT_ORDER), Date.now());
     }
     this.files = new FileStore(this.sql, env.FILES);
 
@@ -89,13 +97,9 @@ export class Room extends DurableObject {
     this.registry = createDefaultRegistry({ chatgptOAuth: env.TRIO_CHATGPT_OAUTH !== '0' });
     this.fetchImpl = undefined; // für Tests austauschbar
 
-    this.queue = [];
     this.approvals = new Map();
-    this.running = false;
-    this.abort = null;
-    this.stopRequested = false;
-    this.turns = 0;
-    this.typing = null;
+    /** Ablauf je Chat: { queue, running, abort, stopRequested, turns, typing } */
+    this.runs = new Map();
     this.loginFailures = [];
 
     if (typeof WebSocketRequestResponsePair !== 'undefined') {
@@ -158,7 +162,7 @@ export class Room extends DurableObject {
     const needsSetup = !envPassword && !stored;
 
     if (msg.type === 'hello') {
-      if (!needsSetup && msg.token && (await this.validSession(msg.token))) return this.admit(ws);
+      if (!needsSetup && msg.token && (await this.validSession(msg.token))) return this.admit(ws, null, msg.chatId);
       return this.send(ws, { type: 'auth_required', setup: needsSetup });
     }
 
@@ -202,16 +206,22 @@ export class Room extends DurableObject {
     return Boolean(row && row.expires > Date.now());
   }
 
-  async admit(ws, token) {
+  async admit(ws, token, wantedChat) {
     ws.serializeAttachment({ auth: true });
     if (token) this.send(ws, { type: 'session', token });
+    const chatId = this.validChatId(wantedChat);
+    const runs = {};
+    for (const [id, r] of this.runs) runs[id] = { busy: r.running, typing: r.typing };
     this.send(ws, {
       type: 'init',
-      messages: this.recentMessages(HISTORY_FOR_CLIENTS),
+      chats: this.listChats(),
+      chatId,
+      messages: this.recentMessages(HISTORY_FOR_CLIENTS, chatId),
+      runs,
       tasks: this.listTasks(),
       ...(await this.settingsPayload()),
-      busy: this.running,
-      typing: this.typing,
+      busy: this.runFor(chatId).running,
+      typing: this.runFor(chatId).typing,
       files: this.files.info,
       approvals: [...this.approvals.values()].map((a) => a.card),
       grokLogin: (() => {
@@ -282,14 +292,37 @@ export class Room extends DurableObject {
   async handle(ws, msg) {
     switch (msg.type) {
       case 'send':
-        return this.onUserMessage(String(msg.text || '').trim().slice(0, 8000), this.userFiles(msg.files));
+        return this.onUserMessage(String(msg.text || '').trim().slice(0, 8000), this.userFiles(msg.files), this.validChatId(msg.chatId));
       case 'stop':
-        return this.stop();
+        return msg.chatId == null ? this.stopAll() : this.stop(this.validChatId(msg.chatId));
+      case 'open_chat': {
+        const chatId = this.validChatId(msg.chatId);
+        const r = this.runFor(chatId);
+        return this.send(ws, { type: 'history', chatId, messages: this.recentMessages(HISTORY_FOR_CLIENTS, chatId), busy: r.running, typing: r.typing });
+      }
+      case 'chat_create': {
+        if (this.listChats().length >= MAX_CHATS) return this.send(ws, { type: 'error', text: `Höchstens ${MAX_CHATS} Chats.` });
+        const chat = this.createChat({ name: msg.name, members: msg.members });
+        this.broadcast({ type: 'chats', chats: this.listChats() });
+        return this.send(ws, { type: 'chat_created', chatId: chat.id });
+      }
+      case 'chat_update':
+        this.updateChat(Number(msg.chatId), { name: msg.name, members: msg.members });
+        return this.broadcast({ type: 'chats', chats: this.listChats() });
+      case 'chat_delete': {
+        const id = Number(msg.chatId);
+        if (this.listChats().length <= 1 || !this.chat(id)) return this.send(ws, { type: 'error', text: 'Der letzte Chat bleibt.' });
+        this.stop(id);
+        this.sql.exec('DELETE FROM messages WHERE chat_id = ?', id);
+        this.sql.exec('DELETE FROM chats WHERE id = ?', id);
+        this.runs.delete(id);
+        return this.broadcast({ type: 'chats', chats: this.listChats() });
+      }
       case 'task_create': {
         const title = String(msg.title || '').trim().slice(0, 200);
         if (!title) return;
         const task = this.createTask({ title, assignee: validAssignee(msg.assignee), notes: '', createdBy: 'mensch' });
-        this.addEvent(`📋 Neue Aufgabe #${task.id} → ${this.displayName(task.assignee)}: ${title}`);
+        this.addEvent(`📋 Neue Aufgabe #${task.id} → ${this.displayName(task.assignee)}: ${title}`, 'event', this.validChatId(msg.chatId));
         return this.broadcastTasks();
       }
       case 'task_update': {
@@ -351,11 +384,13 @@ export class Room extends DurableObject {
         if (await this.files.remove(id)) this.broadcast({ type: 'file_deleted', id });
         return this.send(ws, { type: 'files', usage: this.files.usage(), info: this.files.info, files: this.files.list() });
       }
-      case 'clear_chat':
-        if (this.running) return this.send(ws, { type: 'error', text: 'Erst stoppen, dann leeren.' });
-        this.sql.exec('DELETE FROM messages');
+      case 'clear_chat': {
+        const chatId = this.validChatId(msg.chatId);
+        if (this.runFor(chatId).running) return this.send(ws, { type: 'error', text: 'Erst stoppen, dann leeren.' });
+        this.sql.exec('DELETE FROM messages WHERE chat_id = ?', chatId);
         // Dateien bleiben gespeichert (sie können noch verlinkt sein); Aufräumen kommt später.
-        return this.broadcast({ type: 'cleared' });
+        return this.broadcast({ type: 'cleared', chatId });
+      }
       case 'logout':
         ws.serializeAttachment({ auth: false });
         if (msg.token) this.sql.exec('DELETE FROM sessions WHERE token_hash = ?', await sha256Hex(String(msg.token)));
@@ -546,67 +581,138 @@ export class Room extends DurableObject {
 
   // ---------------------------------------------------------------- Ablauf im Chat
 
-  onUserMessage(text, files = []) {
-    if (!text && !files.length) return;
-    this.addMessage('mensch', text, 'chat', files);
+  // ---------------------------------------------------------------- Chats
+
+  listChats() {
+    return this.sql.exec('SELECT id, name, members, created FROM chats ORDER BY id').toArray().map((c) => ({ ...c, members: parseMembers(c.members) }));
+  }
+
+  chat(id) {
+    const row = this.sql.exec('SELECT id, name, members, created FROM chats WHERE id = ?', Number(id)).toArray()[0];
+    return row ? { ...row, members: parseMembers(row.members) } : null;
+  }
+
+  /** Gültige Chat-ID oder der erste Chat. */
+  validChatId(id) {
+    if (id != null && this.chat(Number(id))) return Number(id);
+    return this.sql.exec('SELECT MIN(id) AS id FROM chats').toArray()[0]?.id || 1;
+  }
+
+  createChat({ name, members }) {
+    const clean = cleanMembers(members);
+    const title = String(name || '').trim().slice(0, 40) || defaultChatName(clean);
+    const row = this.sql.exec('INSERT INTO chats (name, members, created) VALUES (?, ?, ?) RETURNING id', title, JSON.stringify(clean), Date.now()).toArray()[0];
+    return this.chat(row.id);
+  }
+
+  updateChat(id, { name, members }) {
+    const chat = this.chat(id);
+    if (!chat) return;
+    const next = { name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 40) : chat.name, members: Array.isArray(members) ? cleanMembers(members) : chat.members };
+    this.sql.exec('UPDATE chats SET name = ?, members = ? WHERE id = ?', next.name, JSON.stringify(next.members), id);
     const settings = this.settings();
-    const enabled = AGENT_ORDER.filter((id) => settings.agents[id]?.enabled);
-    let targets = findMentions(text, mentionAliases(settings)).filter((id) => enabled.includes(id));
-    if (!targets.length) {
-      targets = settings.responders === 'alle' ? enabled : enabled.filter((id) => id === settings.responders);
+    const removed = chat.members.filter((m) => !next.members.includes(m));
+    const added = next.members.filter((m) => !chat.members.includes(m));
+    for (const m of removed) this.addEvent(`👋 ${agentName(m, settings)} ist nicht mehr in diesem Chat.`, 'event', id);
+    for (const m of added) this.addEvent(`➕ ${agentName(m, settings)} ist jetzt in diesem Chat.`, 'event', id);
+    if (removed.length) {
+      const run = this.runFor(id);
+      run.queue = run.queue.filter((q) => !removed.includes(q));
     }
-    for (const id of targets) if (!this.queue.includes(id)) this.queue.push(id);
-    this.turns = 0;
-    if (!this.running) {
-      const run = this.runQueue().catch((error) => console.error('Ablauf abgebrochen', error));
-      if (typeof this.ctx.waitUntil === 'function') this.ctx.waitUntil(run);
+  }
+
+  /** Mitglieder eines Chats, die auch in den Einstellungen aktiv sind. */
+  chatMembers(chatId, settings = this.settings()) {
+    const chat = this.chat(chatId);
+    return AGENT_ORDER.filter((id) => chat?.members.includes(id) && settings.agents[id]?.enabled);
+  }
+
+  runFor(chatId) {
+    if (!this.runs.has(chatId)) this.runs.set(chatId, { queue: [], running: false, abort: null, stopRequested: false, turns: 0, typing: null });
+    return this.runs.get(chatId);
+  }
+
+  /** Läuft gerade irgendwo eine KI? */
+  get running() {
+    for (const r of this.runs.values()) if (r.running) return true;
+    return false;
+  }
+
+  // ---------------------------------------------------------------- Ablauf im Chat
+
+  onUserMessage(text, files = [], chatId = this.validChatId()) {
+    if (!text && !files.length) return;
+    this.addMessage('mensch', text, 'chat', files, chatId);
+    const settings = this.settings();
+    const members = this.chatMembers(chatId, settings);
+    let targets = findMentions(text, mentionAliases(settings)).filter((id) => members.includes(id));
+    if (!targets.length) {
+      targets = settings.responders === 'alle' || !members.includes(settings.responders) ? members : [settings.responders];
+    }
+    if (!targets.length) {
+      this.addEvent('In diesem Chat ist gerade keine KI. Tippe oben auf den Chat-Namen, um eine hinzuzufügen.', 'event', chatId);
+      return undefined;
+    }
+    const run = this.runFor(chatId);
+    for (const id of targets) if (!run.queue.includes(id)) run.queue.push(id);
+    run.turns = 0;
+    if (!run.running) {
+      const job = this.runQueue(chatId).catch((error) => console.error('Ablauf abgebrochen', error));
+      if (typeof this.ctx.waitUntil === 'function') this.ctx.waitUntil(job);
     }
     return undefined;
   }
 
-  async runQueue() {
-    if (this.running) return;
-    this.running = true;
-    this.stopRequested = false;
-    this.broadcast({ type: 'busy', busy: true });
+  async runQueue(chatId) {
+    const run = this.runFor(chatId);
+    if (run.running) return;
+    run.running = true;
+    run.stopRequested = false;
+    this.broadcast({ type: 'busy', busy: true, chatId });
     try {
-      while (this.queue.length && !this.stopRequested) {
+      while (run.queue.length && !run.stopRequested) {
         const settings = this.settings();
-        if (this.turns >= settings.maxTurns) {
-          this.addEvent(`⏸ ${settings.maxTurns} KI-Antworten am Stück – jetzt bist du wieder dran.`);
+        if (run.turns >= settings.maxTurns) {
+          this.addEvent(`⏸ ${settings.maxTurns} KI-Antworten am Stück – jetzt bist du wieder dran.`, 'event', chatId);
           break;
         }
-        const agentId = this.queue.shift();
-        if (!settings.agents[agentId]?.enabled) continue;
-        this.turns += 1;
-        const handoffs = await this.runAgent(agentId);
+        const agentId = run.queue.shift();
+        const members = this.chatMembers(chatId, settings);
+        if (!members.includes(agentId)) continue;
+        run.turns += 1;
+        const handoffs = await this.runAgent(agentId, chatId);
         for (const id of handoffs) {
-          if (id !== agentId && settings.agents[id]?.enabled && !this.queue.includes(id)) this.queue.push(id);
+          if (id !== agentId && members.includes(id) && !run.queue.includes(id)) run.queue.push(id);
         }
       }
     } finally {
-      this.queue = [];
-      this.running = false;
-      this.abort = null;
-      this.setTyping(null);
-      this.broadcast({ type: 'busy', busy: false });
+      run.queue = [];
+      run.running = false;
+      run.abort = null;
+      this.setTyping(null, chatId);
+      this.broadcast({ type: 'busy', busy: false, chatId });
     }
   }
 
-  stop() {
+  stop(chatId) {
+    const run = this.runFor(chatId);
+    if (!run.running) return;
+    run.stopRequested = true;
+    run.queue = [];
+    run.abort?.abort();
+    this.addEvent('⏹ Gestoppt.', 'event', chatId);
+  }
+
+  stopAll() {
     for (const pending of [...this.approvals.values()]) pending.finish(false);
-    if (!this.running) return;
-    this.stopRequested = true;
-    this.queue = [];
-    this.abort?.abort();
-    this.addEvent('⏹ Gestoppt.');
+    for (const id of this.runs.keys()) this.stop(id);
   }
 
   /**
    * Client für ein Mitglied. Mit Freigabe-Politik 'turn' oder 'always' läuft jede Anbieteranfrage
    * über createGuardedClient (PR #7); 'never' (Standard) fragt nicht.
    */
-  clientFor(agentId, { approvals, signal } = {}) {
+  clientFor(agentId, { approvals, signal, chatId } = {}) {
     const config = this.settings().agents[agentId];
     const mode = approvals?.providerRequests || 'never';
     const base = { authType: config.authType, model: config.model, credentials: this.credentials };
@@ -619,7 +725,7 @@ export class Room extends DurableObject {
       ttlMs: APPROVAL_TTL_MS,
       requestApproval: async (card, approvalSignal) => {
         if (mode === 'turn' && approvedThisTurn) return { id: card.id, allow: true };
-        const answer = await this.requestApproval(card, approvalSignal || signal);
+        const answer = await this.requestApproval(card, approvalSignal || signal, chatId);
         if (answer.allow) approvedThisTurn = true;
         return answer;
       },
@@ -632,7 +738,7 @@ export class Room extends DurableObject {
     if (verdict.deny) return verdict.deny;
     if (verdict.approval) {
       const card = verdict.approval;
-      const answer = approvalCategory(card, approvals) === 'auto' ? { id: card.id, allow: true } : await this.requestApproval(card, context.signal);
+      const answer = approvalCategory(card, approvals) === 'auto' ? { id: card.id, allow: true } : await this.requestApproval(card, context.signal, context.chatId);
       const allowed = answer?.id === card.id && answer.allow === true;
       if (!hub.decide(card.id, allowed) || !allowed) return 'Keine Freigabe.';
     }
@@ -640,9 +746,9 @@ export class Room extends DurableObject {
   }
 
   /** Zeigt Florian eine Freigabekarte und wartet auf „Erlauben“/„Ablehnen“ (Frist, Stopp = abgelehnt). */
-  requestApproval(card, signal) {
+  requestApproval(card, signal, chatId = this.validChatId()) {
     return new Promise((resolve) => {
-      const shown = publicCard(card);
+      const shown = { ...publicCard(card), chatId, chatName: this.chat(chatId)?.name || '' };
       let timer = null;
       const onAbort = () => finish(false);
       const finish = (allow) => {
@@ -651,30 +757,31 @@ export class Room extends DurableObject {
         clearTimeout(timer);
         signal?.removeEventListener?.('abort', onAbort);
         this.broadcast({ type: 'approval_done', id: card.id, allow });
-        this.addEvent(`${allow ? '✅ Erlaubt' : '⛔ Nicht erlaubt'}: ${shown.who} – ${shown.text}`);
+        this.addEvent(`${allow ? '✅ Erlaubt' : '⛔ Nicht erlaubt'}: ${shown.who} – ${shown.text}`, 'event', chatId);
         resolve({ id: card.id, allow });
       };
       this.approvals.set(card.id, { card: shown, finish });
       timer = setTimeout(() => finish(false), Math.max(1000, (card.expiresAt || Date.now() + APPROVAL_TTL_MS) - Date.now()));
       if (signal?.aborted) return finish(false);
       signal?.addEventListener?.('abort', onAbort, { once: true });
-      this.addEvent(`🔐 ${shown.who} braucht deine Freigabe: ${shown.text}`);
+      this.addEvent(`🔐 ${shown.who} braucht deine Freigabe: ${shown.text}`, 'event', chatId);
       this.broadcast({ type: 'approval', card: shown });
     });
   }
 
   /** Lässt ein KI-Mitglied antworten. Gibt zurück, wer danach dran sein soll. */
-  async runAgent(agentId) {
+  async runAgent(agentId, chatId = this.validChatId()) {
     const settings = this.settings();
     const agent = { ...AGENTS[agentId], name: agentName(agentId, settings) };
     const handoffs = new Set();
-    this.abort = new AbortController();
-    const signal = this.abort.signal;
-    const { auth, client } = this.clientFor(agentId, { approvals: settings.approvals, signal });
+    const run = this.runFor(chatId);
+    run.abort = new AbortController();
+    const signal = run.abort.signal;
+    const { auth, client } = this.clientFor(agentId, { approvals: settings.approvals, signal, chatId });
 
     if (!(await auth.isConfigured())) {
       const note = `🔑 ${agent.name} hat noch keinen Zugang. Trag ihn unter Einstellungen → ${agent.name} ein.`;
-      if (this.recentMessages(1)[0]?.text !== note) this.addEvent(note);
+      if (this.recentMessages(1, chatId)[0]?.text !== note) this.addEvent(note, 'event', chatId);
       return handoffs;
     }
 
@@ -687,6 +794,7 @@ export class Room extends DurableObject {
     const tools = settings.agents[agentId].noTools ? [] : hub.list(agentId);
     const toolContext = {
       agentId,
+      chatId,
       signal,
       agentName: agent.name,
       github,
@@ -695,38 +803,38 @@ export class Room extends DurableObject {
       handoff: (id) => {
         if (AGENTS[id]) handoffs.add(id);
       },
-      note: (text) => this.addEvent(text),
+      note: (text) => this.addEvent(text, 'event', chatId),
       displayName: (id) => this.displayName(id),
     };
 
-    const activeAgents = AGENT_ORDER.filter((id) => settings.agents[id]?.enabled);
+    const activeAgents = this.chatMembers(chatId, settings);
     const system = buildSystemPrompt({
       agentId, settings: this.promptSettings(settings), tasks: this.listTasks(true), activeAgents, hasGithub: Boolean(github), capabilities: client.capabilities,
     });
-    const history = this.recentMessages(HISTORY_FOR_AGENTS);
+    const history = this.recentMessages(HISTORY_FOR_AGENTS, chatId);
     const transcript = buildTranscript({ agentId, history, settings: this.promptSettings(settings), aiFileMaxBytes: AI_FILE_MAX_BYTES });
     const attachments = this.newFilesFor(agentId, history).map((f) => this.files.part(f));
     const messages = [{ role: 'user', content: attachments.length ? [{ type: 'text', text: transcript }, ...attachments] : transcript }];
     let state = this.agentState(agentId);
     const outFiles = [];
 
-    this.setTyping(agentId);
+    this.setTyping(agentId, chatId);
     const segments = [];
     let lastDraft = 0;
 
     try {
-      for (let round = 0; round < MAX_TOOL_ROUNDS && !this.stopRequested; round++) {
+      for (let round = 0; round < MAX_TOOL_ROUNDS && !run.stopRequested; round++) {
         let response = null;
         let current = '';
-        for await (const event of client.streamMessage({ system, messages, tools, maxTokens: settings.maxTokens, signal: this.abort.signal, state })) {
+        for await (const event of client.streamMessage({ system, messages, tools, maxTokens: settings.maxTokens, signal, state })) {
           if (event.type === 'activity') {
-            this.broadcast({ type: 'activity', agent: agentId, text: event.text });
+            this.broadcast({ type: 'activity', agent: agentId, text: event.text, chatId });
           } else if (event.type === 'text') {
             current += event.delta;
             const now = Date.now();
             if (now - lastDraft > DRAFT_INTERVAL_MS) {
               lastDraft = now;
-              this.broadcast({ type: 'draft', agent: agentId, text: cleanReply([...segments, current].join('\n\n'), agentId, agent.name) });
+              this.broadcast({ type: 'draft', agent: agentId, text: cleanReply([...segments, current].join('\n\n'), agentId, agent.name), chatId });
             }
           } else if (event.type === 'done') {
             response = event.response;
@@ -761,22 +869,22 @@ export class Room extends DurableObject {
         if (round === MAX_TOOL_ROUNDS - 1) segments.push('(Ich habe die Werkzeug-Grenze für diese Runde erreicht.)');
       }
     } catch (error) {
-      this.broadcast({ type: 'draft', agent: agentId, text: '' });
+      this.broadcast({ type: 'draft', agent: agentId, text: '', chatId });
       hub.cancel(agentId);
-      if (this.stopRequested || error.name === 'AbortError') return new Set();
-      this.addEvent(`⚠️ ${error.message}`, 'error');
+      if (run.stopRequested || error.name === 'AbortError') return new Set();
+      this.addEvent(`⚠️ ${error.message}`, 'error', chatId);
       return new Set();
     }
 
     const text = cleanReply(segments.join('\n\n'), agentId, agent.name);
-    this.broadcast({ type: 'draft', agent: agentId, text: '' });
+    this.broadcast({ type: 'draft', agent: agentId, text: '', chatId });
     if (!outFiles.length && !text) {
-      this.addEvent(`⚠️ ${agent.name} hat eine leere Antwort geschickt. Schreib einfach noch einmal.`, 'error');
+      this.addEvent(`⚠️ ${agent.name} hat eine leere Antwort geschickt. Schreib einfach noch einmal.`, 'error', chatId);
       return handoffs;
     }
     if (!outFiles.length && text.replace(PASS_TOKEN, '').trim() === '') return handoffs;
 
-    this.addMessage(agentId, text.replace(PASS_TOKEN, '').trim(), 'chat', outFiles);
+    this.addMessage(agentId, text.replace(PASS_TOKEN, '').trim(), 'chat', outFiles, chatId);
     for (const id of findMentions(text, mentionAliases(settings))) handoffs.add(id);
     handoffs.delete(agentId);
     return handoffs;
@@ -807,30 +915,30 @@ export class Room extends DurableObject {
     this.sql.exec('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', `state:${agentId}`, JSON.stringify(state || null));
   }
 
-  setTyping(agentId) {
-    this.typing = agentId;
-    this.broadcast({ type: 'typing', agent: agentId });
+  setTyping(agentId, chatId = this.validChatId()) {
+    this.runFor(chatId).typing = agentId;
+    this.broadcast({ type: 'typing', agent: agentId, chatId });
   }
 
   // ---------------------------------------------------------------- Daten
 
-  addMessage(author, text, kind = 'chat', files = []) {
+  addMessage(author, text, kind = 'chat', files = [], chatId = this.validChatId()) {
     const ts = Date.now();
     const row = this.sql
-      .exec('INSERT INTO messages (ts, author, kind, text, files) VALUES (?, ?, ?, ?, ?) RETURNING id', ts, author, kind, text, JSON.stringify(files))
+      .exec('INSERT INTO messages (ts, author, kind, text, files, chat_id) VALUES (?, ?, ?, ?, ?, ?) RETURNING id', ts, author, kind, text, JSON.stringify(files), chatId)
       .toArray()[0];
-    const message = { id: row.id, ts, author, kind, text, files };
+    const message = { id: row.id, ts, author, kind, text, files, chatId };
     this.broadcast({ type: 'message', message });
     return message;
   }
 
-  addEvent(text, kind = 'event') {
-    return this.addMessage('system', text, kind === 'error' ? 'error' : 'event');
+  addEvent(text, kind = 'event', chatId = this.validChatId()) {
+    return this.addMessage('system', text, kind === 'error' ? 'error' : 'event', [], chatId);
   }
 
-  recentMessages(limit) {
+  recentMessages(limit, chatId = this.validChatId()) {
     return this.sql
-      .exec('SELECT id, ts, author, kind, text, files FROM messages ORDER BY id DESC LIMIT ?', limit)
+      .exec('SELECT id, ts, author, kind, text, files, chat_id AS chatId FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?', chatId, limit)
       .toArray()
       .reverse()
       .map((m) => ({ ...m, files: parseFiles(m.files) }));
@@ -1051,6 +1159,24 @@ function publicCard(card) {
     expiresAt: card.expiresAt || null,
     details: details.length > 4000 ? `${details.slice(0, 4000)}\n…` : details,
   };
+}
+
+function parseMembers(raw) {
+  try {
+    return cleanMembers(JSON.parse(raw));
+  } catch {
+    return [...AGENT_ORDER];
+  }
+}
+
+function cleanMembers(members) {
+  const list = Array.isArray(members) ? members : [];
+  return AGENT_ORDER.filter((id) => list.includes(id));
+}
+
+function defaultChatName(members) {
+  if (members.length === 1) return AGENTS[members[0]].name;
+  return members.length ? members.map((m) => AGENTS[m].name).join(' + ').slice(0, 40) : 'Notizen';
 }
 
 function fileRef(meta) {

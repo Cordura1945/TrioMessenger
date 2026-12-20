@@ -53,6 +53,20 @@ header{display:flex;align-items:center;gap:11px;padding:calc(env(safe-area-inset
 .iconbtn:active{background:var(--panel2)}
 .iconbtn svg{width:23px;height:23px}
 .badge{position:absolute;top:2px;right:0;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--accent);color:var(--accent-ink);font-size:11px;font-weight:700;display:grid;place-items:center}
+#tabs{display:flex;gap:6px;overflow-x:auto;padding:7px 10px;background:var(--bar);border-bottom:1px solid var(--line);scrollbar-width:none}
+#tabs::-webkit-scrollbar{display:none}
+.tab{flex:none;display:flex;align-items:center;gap:5px;max-width:190px;border:1px solid var(--line);background:var(--panel2);color:var(--muted);border-radius:999px;padding:6px 12px;font-size:14px;font-weight:600}
+.tab .tname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tab .tm{display:block;width:7px;height:7px;border-radius:50%;flex:none}
+.tab.active{background:var(--accent);color:var(--accent-ink);border-color:transparent}
+.tab .tbusy{font-weight:800;letter-spacing:1px}
+.tab .tbadge{min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--danger);color:#fff;font-size:11px;display:grid;place-items:center}
+.tab.add{color:var(--text);font-size:19px;line-height:1;padding:4px 13px}
+#chatTitle{cursor:pointer}
+.member{padding:8px 0;border-bottom:1px solid var(--line)}
+.member:last-child{border-bottom:0}
+.member .mrow{display:flex;align-items:center;gap:10px}
+.member .avatar{width:30px;height:30px;font-size:14px}
 #banner{font-size:12.5px;text-align:center;padding:5px 10px;background:var(--panel2);color:var(--muted)}
 #banner.error{background:var(--danger-bg);color:var(--danger)}
 
@@ -240,10 +254,11 @@ table.usage td:first-child,table.usage th:first-child{text-align:left}
   <section id="chat" hidden style="display:flex;flex-direction:column;flex:1;min-height:0">
     <header>
       <img class="group-avatar" src="/icon-180.png" alt="">
-      <div class="title"><strong>Trio</strong><div id="subtitle"></div></div>
+      <div class="title" id="chatTitle" role="button" tabindex="0" aria-label="Chat bearbeiten"><strong id="chatName2">Trio</strong><div id="subtitle"></div></div>
       <button class="iconbtn" id="openTasks" aria-label="Aufgaben"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg><span class="badge" id="taskBadge" hidden>0</span></button>
       <button class="iconbtn" id="openSettings" aria-label="Einstellungen"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="12" cy="19" r="1.9"/></svg></button>
     </header>
+    <nav id="tabs" aria-label="Chats" hidden></nav>
     <div id="banner" hidden></div>
     <div id="listWrap">
       <main id="list" aria-live="polite"></main>
@@ -285,6 +300,23 @@ table.usage td:first-child,table.usage th:first-child{text-align:left}
     </div>
   </div>
 
+  <div class="sheet" id="chatSheet" hidden>
+    <div class="panel" role="dialog" aria-modal="true" aria-labelledby="chatSheetTitle">
+      <div class="panel-head"><h2 id="chatSheetTitle">Neuer Chat</h2><button class="secondary" data-close>Abbrechen</button></div>
+      <div class="panel-body">
+        <div class="card">
+          <label class="lbl">Name</label>
+          <input class="field" id="chatName" maxlength="40" placeholder="z. B. Design mit ChatGPT">
+          <label class="lbl">Wer ist dabei?</label>
+          <div id="chatMembers"></div>
+          <div class="hint">KIs, die du hier abwählst, lesen und schreiben in diesem Chat nicht mehr mit. In den anderen Chats bleiben sie.</div>
+        </div>
+        <button class="primary" id="chatSave" style="width:100%">Chat anlegen</button>
+        <button class="secondary danger" id="chatDelete" style="width:100%;margin-top:10px" hidden>Chat löschen</button>
+      </div>
+    </div>
+  </div>
+
   <div class="sheet actions" id="actionSheet" hidden>
     <div class="panel" role="dialog" aria-modal="true" aria-label="Nachricht">
       <div class="group"><button type="button" data-action="reply">Antworten</button><button type="button" data-action="copy">Kopieren</button></div>
@@ -315,7 +347,19 @@ const state = {
   busy: false, typing: null, drafts: {}, models: {}, replyTo: null, actionFor: null, unseen: 0,
   fileInfo: null, pending: [], deleted: new Set(), activity: {}, fileList: null,
   login: {}, grokPoll: null, approvals: [],
+  chats: [], chatId: Number(load('trio.chat')) || null, messagesByChat: {}, runsByChat: {}, unread: {},
 };
+// Verlauf und Ablauf gelten immer für den aktiven Chat; andere Chats liegen in messagesByChat/runsByChat.
+function runOf(id) { return (state.runsByChat[id] ||= { busy: false, typing: null, drafts: {}, activity: {} }); }
+for (const key of ['busy', 'typing', 'drafts', 'activity']) {
+  Object.defineProperty(state, key, { get: () => runOf(state.chatId)[key], set: (v) => { runOf(state.chatId)[key] = v; }, configurable: true });
+}
+Object.defineProperty(state, 'messages', { get: () => (state.messagesByChat[state.chatId] ||= []), set: (v) => { state.messagesByChat[state.chatId] = v; }, configurable: true });
+function currentChat() { return state.chats.find((c) => c.id === state.chatId) || null; }
+function chatMemberIds() {
+  const chat = currentChat();
+  return state.order.filter((id) => state.settings?.agents[id]?.enabled && (!chat || chat.members.includes(id)));
+}
 
 function load(key) { try { return localStorage.getItem(key); } catch { return null; } }
 function save(key, value) { try { value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch {} }
@@ -383,7 +427,7 @@ function connect() {
   if (state.ws && state.ws.readyState <= 1) return;
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   state.ws = ws;
-  ws.onopen = () => { state.retry = 0; ws.send(JSON.stringify({ type: 'hello', token: state.token })); };
+  ws.onopen = () => { state.retry = 0; ws.send(JSON.stringify({ type: 'hello', token: state.token, chatId: state.chatId })); };
   ws.onmessage = (e) => { if (e.data === 'pong') return; try { onMessage(JSON.parse(e.data)); } catch (err) { console.error(err); } };
   ws.onclose = () => {
     if (state.ws !== ws) return;
@@ -412,11 +456,33 @@ function banner(text, isError) {
 }
 
 function onMessage(m) {
+  // Ereignisse aus anderen Chats: nur dort ablegen, Tab aktualisieren
+  const cid = m.chatId ?? m.message?.chatId;
+  if (cid != null && state.chatId != null && cid !== state.chatId && ['message', 'draft', 'typing', 'busy', 'activity', 'cleared'].includes(m.type)) {
+    const r = runOf(cid);
+    if (m.type === 'message') {
+      if (state.messagesByChat[cid]) state.messagesByChat[cid].push(m.message);
+      delete r.drafts[m.message.author];
+      if (m.message.author !== 'mensch' && m.message.kind === 'chat') state.unread[cid] = (state.unread[cid] || 0) + 1;
+    }
+    if (m.type === 'draft') { if (m.text) r.drafts[m.agent] = m.text; else delete r.drafts[m.agent]; }
+    if (m.type === 'typing') r.typing = m.agent;
+    if (m.type === 'busy') { r.busy = m.busy; if (!m.busy) { r.drafts = {}; r.activity = {}; } }
+    if (m.type === 'activity') r.activity[m.agent] = m.text;
+    if (m.type === 'cleared') state.messagesByChat[cid] = [];
+    return renderTabs();
+  }
   switch (m.type) {
     case 'auth_required': return showLogin(m.setup, m.error);
     case 'session': state.token = m.token; save('trio.token', m.token); return;
     case 'init':
       state.authed = true;
+      state.chats = m.chats || [];
+      state.chatId = m.chatId;
+      save('trio.chat', String(m.chatId));
+      state.messagesByChat = {};
+      state.runsByChat = {};
+      for (const [id, r] of Object.entries(m.runs || {})) Object.assign(runOf(Number(id)), { busy: r.busy, typing: r.typing });
       Object.assign(state, { messages: m.messages, tasks: m.tasks, busy: m.busy, typing: m.typing, drafts: {}, fileInfo: m.files || null, approvals: m.approvals || [] });
       renderApprovals();
       if (m.grokLogin) { onGrokLogin(m.grokLogin); setTimeout(() => grokPollTick(true), 300); }
@@ -447,6 +513,17 @@ function onMessage(m) {
       native({ type: 'haptic', style: 'heavy' });
       return renderApprovals();
     case 'approval_done': state.approvals = state.approvals.filter((a) => a.id !== m.id); return renderApprovals();
+    case 'chats':
+      state.chats = m.chats;
+      if (!state.chats.some((c) => c.id === state.chatId)) return switchChat(state.chats[0]?.id);
+      renderTabs(); renderHeader(); renderChips(); updatePlaceholder();
+      return;
+    case 'chat_created': return switchChat(m.chatId);
+    case 'history':
+      state.messagesByChat[m.chatId] = m.messages;
+      Object.assign(runOf(m.chatId), { busy: m.busy, typing: m.typing });
+      if (m.chatId === state.chatId) { renderHeader(); updateSend(); renderList(true); }
+      return renderTabs();
     case 'chatgpt_login': return onChatGPTLogin(m);
     case 'grok_login': return onGrokLogin(m);
     case 'file_deleted': state.deleted.add(m.id); return renderList(false);
@@ -488,14 +565,76 @@ $('loginForm').onsubmit = (e) => {
 function showChat() { $('login').hidden = true; $('chat').hidden = false; }
 
 // ---------- Darstellung
-function renderAll() { renderHeader(); renderChips(); updatePlaceholder(); updateSend(); renderList(true); renderTasks(); }
+function renderAll() { renderTabs(); renderHeader(); renderChips(); updatePlaceholder(); updateSend(); renderList(true); renderTasks(); }
+
+// ---------- Chats als Tabs
+function renderTabs() {
+  const tabs = state.chats.map((c) => {
+    const r = runOf(c.id);
+    const unread = c.id === state.chatId ? 0 : state.unread[c.id] || 0;
+    const dots = c.members.map((m) => `<i class="tm" style="background:${(COLORS[m] || OTHER).fg}"></i>`).join('');
+    return `<button class="tab ${c.id === state.chatId ? 'active' : ''}" type="button" data-chat="${c.id}">${dots}<span class="tname">${esc(c.name)}</span>${r.busy ? '<span class="tbusy">…</span>' : ''}${unread ? `<span class="tbadge">${unread}</span>` : ''}</button>`;
+  });
+  if (state.chats.length < 10) tabs.push('<button class="tab add" type="button" data-chat-new aria-label="Neuer Chat">+</button>');
+  $('tabs').innerHTML = tabs.join('');
+  $('tabs').hidden = !state.chats.length;
+  $('tabs').querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function switchChat(id) {
+  if (id == null) return;
+  state.chatId = id;
+  save('trio.chat', String(id));
+  state.unread[id] = 0;
+  setReply(null);
+  hideMentions();
+  if (!state.messagesByChat[id]) send({ type: 'open_chat', chatId: id });
+  renderTabs(); renderHeader(); renderChips(); updatePlaceholder(); updateSend(); renderList(true);
+}
+$('tabs').onclick = (e) => {
+  if (e.target.closest('[data-chat-new]')) return openChatSheet(null);
+  const tab = e.target.closest('[data-chat]');
+  if (!tab) return;
+  const id = Number(tab.dataset.chat);
+  if (id === state.chatId) openChatSheet(id); else switchChat(id);
+};
+$('chatTitle').onclick = () => openChatSheet(state.chatId);
+let chatEdit = null;
+function openChatSheet(id) {
+  chatEdit = id;
+  const chat = id ? state.chats.find((c) => c.id === id) : null;
+  $('chatSheetTitle').textContent = chat ? 'Chat bearbeiten' : 'Neuer Chat';
+  $('chatName').value = chat ? chat.name : '';
+  $('chatSave').textContent = chat ? 'Speichern' : 'Chat anlegen';
+  $('chatDelete').hidden = !chat || state.chats.length <= 1;
+  const members = chat ? chat.members : state.order.filter((aid) => state.settings?.agents[aid]?.enabled);
+  $('chatMembers').innerHTML = state.order.map((aid) => {
+    const a = state.agents[aid];
+    const c = COLORS[aid] || OTHER;
+    const off = !state.settings?.agents[aid]?.enabled;
+    return `<label class="switch member"><span class="mrow"><span class="avatar" style="background:${c.bg};color:${c.fg}">${c.icon}</span><span>${esc(a?.name || aid)}${off ? '<br><small class="hint" style="margin:0">in den Einstellungen aus</small>' : ''}</span></span><input type="checkbox" data-member="${aid}" ${members.includes(aid) ? 'checked' : ''} aria-label="${esc(a?.name || aid)}"></label>`;
+  }).join('');
+  openSheet('chatSheet');
+}
+$('chatSave').onclick = () => {
+  const members = [...document.querySelectorAll('#chatMembers [data-member]:checked')].map((el) => el.dataset.member);
+  const name = $('chatName').value.trim();
+  if (chatEdit) send({ type: 'chat_update', chatId: chatEdit, name, members });
+  else send({ type: 'chat_create', name, members });
+  closeSheet('chatSheet');
+};
+$('chatDelete').onclick = () => {
+  if (chatEdit && confirm('Diesen Chat mit seinem Verlauf löschen? Dateien und Aufgaben bleiben.')) {
+    send({ type: 'chat_delete', chatId: chatEdit });
+    closeSheet('chatSheet');
+  }
+};
 
 // ---------- @-Leiste: Mitglied antippen = ansprechen
 function renderChips() {
-  const enabled = state.order.filter((id) => state.settings?.agents[id]?.enabled);
+  const enabled = chatMemberIds();
   $('chips').innerHTML = [
     ...enabled.map((id) => `<button class="chip" type="button" data-mention="${esc(mentionWord(id))}" style="color:${(COLORS[id] || OTHER).fg}">@${esc(mentionWord(id))}</button>`),
-    '<button class="chip" type="button" data-mention="alle">@alle</button>',
+    enabled.length > 1 ? '<button class="chip" type="button" data-mention="alle">@alle</button>' : '',
   ].join('');
 }
 $('chips').addEventListener('pointerdown', (e) => e.preventDefault());
@@ -510,6 +649,7 @@ $('chips').onclick = (e) => {
 };
 
 function renderHeader() {
+  $('chatName2').textContent = currentChat()?.name || 'Trio';
   const sub = $('subtitle');
   if (state.busy && state.typing) {
     sub.className = 'typing';
@@ -518,7 +658,7 @@ function renderHeader() {
     return;
   }
   sub.className = '';
-  const names = state.order.filter((id) => state.settings?.agents[id]?.enabled).map((id) => {
+  const names = chatMemberIds().map((id) => {
     const a = state.agents[id];
     return `<span class="${a.ready ? '' : 'off'}">${esc(a.name)}</span>`;
   });
@@ -526,8 +666,11 @@ function renderHeader() {
   sub.innerHTML = names.join(', ');
 }
 function updatePlaceholder() {
+  const members = chatMemberIds();
   const r = state.settings?.responders;
-  input.placeholder = !r || r === 'alle' ? 'Nachricht an alle' : `Nachricht an ${agentName(r)}`;
+  if (members.length === 1) input.placeholder = `Nachricht an ${agentName(members[0])}`;
+  else if (!members.length) input.placeholder = 'Nachricht (keine KI in diesem Chat)';
+  else input.placeholder = !r || r === 'alle' || !members.includes(r) ? 'Nachricht an alle' : `Nachricht an ${agentName(r)}`;
 }
 
 function nearBottom() { const l = $('list'); return l.scrollHeight - l.scrollTop - l.clientHeight < 140; }
@@ -688,7 +831,7 @@ function renderApprovals() {
     const c = COLORS[a.agentId] || OTHER;
     const cost = a.paid ? ` · Kosten: ${a.cost == null ? 'unbekannt' : `ca. ${a.cost} ${esc(a.currency)}`}` : '';
     return `<div class="approval">
-      <div class="atext"><b style="color:${c.fg}">🔐 ${esc(a.who)}</b> möchte: ${esc(a.text)}<small>${a.target ? `Ziel: ${esc(a.target)}` : ''}${cost}</small></div>
+      <div class="atext"><b style="color:${c.fg}">🔐 ${esc(a.who)}</b> möchte: ${esc(a.text)}<small>${state.chats.length > 1 && a.chatName ? `Chat: ${esc(a.chatName)}${a.target || cost ? ' · ' : ''}` : ''}${a.target ? `Ziel: ${esc(a.target)}` : ''}${cost}</small></div>
       ${a.details ? `<details><summary>Details ansehen</summary><pre>${esc(a.details)}</pre></details>` : ''}
       <div class="abtn"><button class="secondary" type="button" data-decide="${esc(a.id)}" data-allow="0">Ablehnen</button><button class="primary" type="button" data-decide="${esc(a.id)}" data-allow="1">Erlauben</button></div>
     </div>`;
@@ -782,7 +925,7 @@ function updateMentions() {
   const q = mentionQuery();
   if (!q || !state.settings) return hideMentions();
   const options = [
-    ...state.order.filter((id) => state.settings.agents[id]?.enabled).map((id) => ({ id, name: mentionWord(id), note: state.agents[id].ready ? (state.agents[id].dynamicName ? 'über Venice' : '') : 'kein Zugang' })),
+    ...chatMemberIds().map((id) => ({ id, name: mentionWord(id), note: state.agents[id].ready ? (state.agents[id].dynamicName ? 'über Venice' : '') : 'kein Zugang' })),
     { id: 'alle', name: 'alle', note: 'alle KIs' },
   ].filter((o) => o.name.toLowerCase().startsWith(q.query));
   if (!options.length) return hideMentions();
@@ -822,10 +965,10 @@ $('composer').onsubmit = (e) => {
   e.preventDefault();
   const text = input.value.trim();
   const ready = state.pending.filter((p) => p.id);
-  if (!text && !ready.length) { if (state.busy) send({ type: 'stop' }); return; }
+  if (!text && !ready.length) { if (state.busy) send({ type: 'stop', chatId: state.chatId }); return; }
   if (state.pending.some((p) => !p.id && !p.error)) return;
   const full = state.replyTo ? `> ${agentName(state.replyTo.author)}: ${excerpt(state.replyTo.text)}\n\n${text}` : text;
-  if (send({ type: 'send', text: full, files: ready.map((p) => p.id) })) {
+  if (send({ type: 'send', chatId: state.chatId, text: full, files: ready.map((p) => p.id) })) {
     input.value = '';
     state.pending.forEach((p) => p.preview && URL.revokeObjectURL(p.preview));
     state.pending = [];
@@ -883,7 +1026,7 @@ $('taskList').onclick = (e) => {
 };
 $('taskForm').onsubmit = (e) => {
   e.preventDefault();
-  if (send({ type: 'task_create', title: $('taskTitle').value, assignee: $('taskAssignee').value })) $('taskTitle').value = '';
+  if (send({ type: 'task_create', chatId: state.chatId, title: $('taskTitle').value, assignee: $('taskAssignee').value })) $('taskTitle').value = '';
 };
 
 // ---------- Einstellungen
@@ -1064,7 +1207,7 @@ function renderSettings() {
       <div class="hint">Die genauen Kosten siehst du in den Konsolen der Anbieter. Dort kannst du auch ein Monatslimit setzen.</div>
     </div>
     <div class="card"><h3>Chat</h3>
-      <div class="inline"><button class="secondary danger" id="clearChat">Verlauf leeren</button><button class="secondary" id="logout">Abmelden</button></div>
+      <div class="inline"><button class="secondary danger" id="clearChat">Diesen Chat leeren</button><button class="secondary" id="logout">Abmelden</button></div>
     </div>`;
 
   if (callbackTyped && document.getElementById('chatgptCallback')) document.getElementById('chatgptCallback').value = callbackTyped;
@@ -1117,7 +1260,7 @@ $('settingsBody').addEventListener('click', (e) => {
   if (e.target.id === 'loadFiles') { e.target.textContent = 'Lade …'; send({ type: 'files_list' }); return; }
   const fdel = e.target.closest('[data-file-del]');
   if (fdel) { if (confirm('Datei endgültig löschen?')) send({ type: 'file_delete', id: fdel.dataset.fileDel }); return; }
-  if (e.target.id === 'clearChat' && confirm('Den ganzen Verlauf löschen? Aufgaben bleiben erhalten.')) send({ type: 'clear_chat' });
+  if (e.target.id === 'clearChat' && confirm('Den Verlauf dieses Chats löschen? Aufgaben bleiben erhalten.')) send({ type: 'clear_chat', chatId: state.chatId });
   if (e.target.id === 'logout') { send({ type: 'logout', token: state.token }); state.token = null; save('trio.token', null); }
 });
 
