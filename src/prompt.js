@@ -1,5 +1,5 @@
 // Systemanweisung und Chatverlauf für ein KI-Mitglied.
-import { AGENTS } from './agents.js';
+import { AGENTS, agentName } from './agents.js';
 import { formatBytes } from './files.js';
 
 const TIME_FORMAT = new Intl.DateTimeFormat('de-DE', {
@@ -20,16 +20,17 @@ export const PASS_TOKEN = '[PASS]';
  * @param {string[]} [o.capabilities]  was dieses Mitglied außer Text kann (vom Client)
  */
 export function buildSystemPrompt({ agentId, settings, tasks, activeAgents, hasGithub, capabilities = [] }) {
-  const me = AGENTS[agentId];
+  const me = { ...AGENTS[agentId], name: agentName(agentId, settings) };
   const human = settings.userName || 'Projektleitung';
-  const others = activeAgents.filter((id) => id !== agentId).map((id) => AGENTS[id]);
+  const others = activeAgents.filter((id) => id !== agentId).map((id) => ({ ...AGENTS[id], name: agentName(id, settings) }));
 
   const members = [
     `- ${human} (Mensch, Projektleitung – trifft die Entscheidungen)`,
     ...activeAgents.map((id) => {
       const a = AGENTS[id];
       const role = settings.agents?.[id]?.role || a.role;
-      return `- ${a.name}${id === agentId ? ' (du)' : ''}: ${role}`;
+      const model = a.dynamicName && settings.agents?.[id]?.model ? ` [Modell ${settings.agents[id].model} über Venice]` : '';
+      return `- ${agentName(id, settings)}${id === agentId ? ' (du)' : ''}${model}: ${role}`;
     }),
   ].join('\n');
 
@@ -38,7 +39,7 @@ export function buildSystemPrompt({ agentId, settings, tasks, activeAgents, hasG
     : 'Gerade ist kein anderes KI-Mitglied aktiv.';
 
   const taskLines = tasks.length
-    ? tasks.map((t) => `#${t.id} [${t.status}] → ${assigneeName(t.assignee, human)}: ${t.title}${t.notes ? ` (${t.notes})` : ''}`).join('\n')
+    ? tasks.map((t) => `#${t.id} [${t.status}] → ${assigneeName(t.assignee, human, settings)}: ${t.title}${t.notes ? ` (${t.notes})` : ''}`).join('\n')
     : '(keine offenen Aufgaben)';
 
   const github = hasGithub
@@ -70,9 +71,9 @@ Aufgaben-Board:
 ${taskLines}`;
 }
 
-function assigneeName(id, human) {
+function assigneeName(id, human, settings) {
   if (id === 'mensch') return human;
-  return AGENTS[id]?.name || id;
+  return agentName(id, settings);
 }
 
 /**
@@ -85,7 +86,7 @@ export function buildTranscript({ agentId, history, settings, maxChars = 24_000,
   let size = 0;
   for (let i = history.length - 1; i >= 0; i--) {
     const m = history[i];
-    const who = m.kind === 'event' ? 'Hinweis' : m.author === 'mensch' ? human : AGENTS[m.author]?.name || m.author;
+    const who = m.kind === 'event' ? 'Hinweis' : m.author === 'mensch' ? human : agentName(m.author, settings);
     const attachments = (m.files || [])
       .map((f) => `[Anhang: ${f.name}, ${formatBytes(f.size)}${f.size > aiFileMaxBytes ? ', zu groß für die direkte Übergabe' : ''}]`)
       .join(' ');
@@ -98,14 +99,13 @@ export function buildTranscript({ agentId, history, settings, maxChars = 24_000,
     size += line.length;
   }
   lines.reverse();
-  const me = AGENTS[agentId].name;
+  const me = agentName(agentId, settings);
   return `Gruppenchat bisher (älteste zuerst):\n\n${lines.join('\n')}\n\nDu bist jetzt dran, ${me}. Schreib deine nächste Nachricht für den Chat (ohne Namen oder Uhrzeit davor).`;
 }
 
 /** Entfernt Präfixe wie "[12:03] Claude:", die Modelle manchmal nachahmen. */
-export function cleanReply(text, agentId) {
-  const name = AGENTS[agentId].name;
+export function cleanReply(text, agentId, name = AGENTS[agentId].name) {
   return String(text || '')
-    .replace(new RegExp(`^\\s*(\\[\\d{1,2}:\\d{2}\\]\\s*)?${name}\\s*:\\s*`, 'i'), '')
+    .replace(new RegExp(`^\\s*(\\[\\d{1,2}:\\d{2}\\]\\s*)?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*`, 'i'), '')
     .trim();
 }
