@@ -1,66 +1,104 @@
-// Klickt die Oberfläche auf Handygröße durch und macht Screenshots.
+// Klickt die Oberfläche auf Handygröße durch und macht Screenshots (dunkel und hell).
 // Aufruf: node test/ui.mjs <url> <ausgabe-ordner>
 import { chromium } from 'playwright';
 
 const [, , url = 'http://localhost:8787/', out = '/tmp'] = process.argv;
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
+const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true, colorScheme: 'dark' });
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+const idle = () => page.waitForFunction(() => document.getElementById('sendBtn').dataset.mode === 'send' && !document.querySelector('.cursor, .bubble.typing'), null, { timeout: 30000 });
 
 await page.goto(url);
-await page.waitForSelector('#login:not([hidden])');
+await page.waitForSelector('#loginForm:not([hidden])');
 await page.screenshot({ path: `${out}/1_einrichten.png` });
 
 await page.fill('#password', 'sterne-und-mond');
 await page.click('#loginBtn');
 await page.waitForSelector('#settingsSheet:not([hidden])');
-await page.screenshot({ path: `${out}/2_einstellungen_leer.png` });
-
 for (const [name, value] of [['anthropic', 'sk-ant-test-1111'], ['openai', 'sk-test-2222'], ['xai', 'xai-test-3333']]) {
   await page.fill(`[data-cred-input="${name}"]`, value);
   await page.click(`[data-cred-save="${name}"]`);
-  await page.waitForFunction((n) => document.querySelector(`[data-cred-save="${n}"]`)?.closest('.card')?.textContent.includes('gespeichert'), name);
+  await page.waitForFunction((n) => document.querySelector(`[data-cred-save="${n}"]`)?.closest('.card')?.querySelector('.pill.ok'), name);
 }
 await page.fill('[data-key="userName"]', 'Florian');
 await page.locator('[data-key="userName"]').blur();
 await page.waitForTimeout(300);
-await page.screenshot({ path: `${out}/3_einstellungen_keys.png`, fullPage: false });
+await page.screenshot({ path: `${out}/2_einstellungen.png` });
 await page.click('#settingsSheet [data-close]');
+await page.screenshot({ path: `${out}/3_leer.png` });
 
-await page.click('.chip >> text=@Claude');
-await page.type('#input', 'bau einen Sternen-Button für den Nachthimmel');
-await page.waitForTimeout(150);
+// @-Vorschläge
+await page.click('#input');
+await page.keyboard.type('@Cl');
+await page.waitForSelector('#mentionBox:not([hidden])');
+await page.screenshot({ path: `${out}/4_vorschlaege.png` });
 await page.keyboard.press('Enter');
-await page.waitForTimeout(1500);
-await page.screenshot({ path: `${out}/4_claude_tippt.png` });
-await page.waitForFunction(() => document.querySelectorAll('.row.ai:not(.draft)').length >= 3, null, { timeout: 30000 });
-await page.waitForSelector('#stopBtn[hidden]', { state: 'attached', timeout: 30000 });
+await page.keyboard.type('bau einen Sternen-Button für den Nachthimmel');
+await page.keyboard.press('Enter');
+await page.waitForTimeout(900);
+await page.screenshot({ path: `${out}/5_claude_schreibt.png` });
+await idle();
 await page.waitForTimeout(300);
-await page.screenshot({ path: `${out}/5_gruppenchat.png` });
-await page.evaluate(() => { document.getElementById('list').scrollTop = 0; });
+await page.screenshot({ path: `${out}/6_gruppenchat.png` });
+
+// Gedrückt halten → Antworten
+const bubble = page.locator('.row.ai[data-id] .bubble').nth(1);
+const box = await bubble.boundingBox();
+await page.mouse.move(box.x + 40, box.y + 20);
+await page.mouse.down();
+await page.waitForTimeout(650);
+await page.mouse.up();
+await page.waitForSelector('#actionSheet:not([hidden])');
+await page.screenshot({ path: `${out}/7_gedrueckt.png` });
+await page.click('[data-action="reply"]');
+await page.waitForSelector('#replyBar:not([hidden])');
+await page.keyboard.type('Bitte mit Mond, aber ohne Glitzer.');
+await page.screenshot({ path: `${out}/8_antworten.png` });
+await page.keyboard.press('Enter');
+await page.waitForTimeout(600);
+await idle();
+await page.waitForTimeout(300);
+await page.screenshot({ path: `${out}/9_nach_antwort.png` });
+
+// Anhänge: Bild und Textdatei hochladen und an Claude schicken
+const { readFileSync } = await import('node:fs');
+await page.setInputFiles('#filePicker', [
+  { name: 'eule.png', mimeType: 'image/png', buffer: readFileSync(new URL('../src/assets/icon-512.png', import.meta.url)) },
+  { name: 'notizen.txt', mimeType: 'text/plain', buffer: Buffer.from('Mond, Sterne, Laterne') },
+]);
+await page.waitForFunction(() => document.querySelectorAll('#pending .pend').length === 2 && !document.querySelector('#pending .pbar'), null, { timeout: 15000 });
+await page.click('#input');
+await page.keyboard.type('@Claude schau dir die Eule an');
+await page.screenshot({ path: `${out}/9b_anhang_bereit.png` });
+await page.keyboard.press('Enter');
+await page.waitForTimeout(600);
+await idle();
+await page.waitForTimeout(500);
+await page.screenshot({ path: `${out}/9c_anhang_gesendet.png` });
+
+await page.emulateMedia({ colorScheme: 'light' });
 await page.waitForTimeout(200);
-await page.screenshot({ path: `${out}/5b_gruppenchat_oben.png` });
+await page.screenshot({ path: `${out}/10_hell.png` });
+await page.emulateMedia({ colorScheme: 'dark' });
 
 await page.click('#openTasks');
 await page.waitForTimeout(300);
-await page.screenshot({ path: `${out}/6_aufgaben.png` });
-await page.click('.status-btn');
-await page.waitForTimeout(300);
+await page.screenshot({ path: `${out}/11_aufgaben.png` });
 await page.click('#tasksSheet [data-close]');
 
-const counts = await page.evaluate(() => ({
+const info = await page.evaluate(() => ({
   ai: [...document.querySelectorAll('.row.ai .name')].map((e) => e.textContent),
+  quotes: document.querySelectorAll('.bubble .quote').length,
+  images: document.querySelectorAll('.bubble img.media').length,
+  cards: [...document.querySelectorAll('.bubble .filecard b')].map((b) => b.textContent),
   events: [...document.querySelectorAll('.event')].map((e) => e.textContent),
-  badge: document.getElementById('taskBadge').textContent,
+  subtitle: document.getElementById('subtitle').textContent,
 }));
-console.log(JSON.stringify(counts, null, 1));
-
-// Neu laden: Sitzung bleibt, Verlauf ist da
+console.log(JSON.stringify(info, null, 1));
 await page.reload();
 await page.waitForSelector('#chat:not([hidden])');
-const after = await page.evaluate(() => document.querySelectorAll('.row').length);
-console.log('Zeilen nach Neuladen:', after);
+console.log('Zeilen nach Neuladen:', await page.evaluate(() => document.querySelectorAll('.row').length));
 console.log('Fehler:', errors.length ? errors : 'keine');
 await browser.close();

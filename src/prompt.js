@@ -1,5 +1,6 @@
 // Systemanweisung und Chatverlauf für ein KI-Mitglied.
 import { AGENTS } from './agents.js';
+import { formatBytes } from './files.js';
 
 const TIME_FORMAT = new Intl.DateTimeFormat('de-DE', {
   timeZone: 'Europe/Berlin',
@@ -16,8 +17,9 @@ export const PASS_TOKEN = '[PASS]';
  * @param {Array}  o.tasks      offene Aufgaben
  * @param {string[]} o.activeAgents  IDs der Mitglieder, die gerade antworten können
  * @param {boolean} o.hasGithub
+ * @param {string[]} [o.capabilities]  was dieses Mitglied außer Text kann (vom Client)
  */
-export function buildSystemPrompt({ agentId, settings, tasks, activeAgents, hasGithub }) {
+export function buildSystemPrompt({ agentId, settings, tasks, activeAgents, hasGithub, capabilities = [] }) {
   const me = AGENTS[agentId];
   const human = settings.userName || 'Projektleitung';
   const others = activeAgents.filter((id) => id !== agentId).map((id) => AGENTS[id]);
@@ -43,7 +45,12 @@ export function buildSystemPrompt({ agentId, settings, tasks, activeAgents, hasG
     ? `\nRepository: ${settings.githubRepo}. Du kannst es mit den repo_-Werkzeugen lesen und Änderungen als Pull Request vorschlagen. Auf den Hauptbranch schreibst du nie direkt; ${human} prüft und merged.`
     : '';
 
-  return `Du bist ${me.name} in "Trio", einem Gruppenchat, in dem Menschen und KIs gemeinsam an einem Projekt arbeiten.
+  const skills = capabilities.length
+    ? `\nDeine Werkzeuge hier: ${capabilities.join('; ')}. Dateien, die du erzeugst, erscheinen als Anhang an deiner Nachricht.`
+    : '';
+  const files = `\nDateien im Chat: Neue Anhänge (seit deiner letzten Nachricht) bekommst du direkt mit. Ältere siehst du im Verlauf als [Anhang: …].`;
+
+  return `Du bist ${me.name} in "Trio", einem Gruppenchat, in dem Menschen und KIs gemeinsam an einem Projekt arbeiten.${skills}${files}
 
 Mitglieder:
 ${members}
@@ -72,14 +79,17 @@ function assigneeName(id, human) {
  * Fasst den Chatverlauf als eine Nachricht zusammen. So funktioniert er bei allen Anbietern gleich.
  * @param {Array} history  [{ author, text, kind, ts }]
  */
-export function buildTranscript({ agentId, history, settings, maxChars = 24_000 }) {
+export function buildTranscript({ agentId, history, settings, maxChars = 24_000, aiFileMaxBytes = Infinity }) {
   const human = settings.userName || 'Projektleitung';
   const lines = [];
   let size = 0;
   for (let i = history.length - 1; i >= 0; i--) {
     const m = history[i];
     const who = m.kind === 'event' ? 'Hinweis' : m.author === 'mensch' ? human : AGENTS[m.author]?.name || m.author;
-    const line = `[${TIME_FORMAT.format(new Date(m.ts))}] ${who}: ${m.text}`;
+    const attachments = (m.files || [])
+      .map((f) => `[Anhang: ${f.name}, ${formatBytes(f.size)}${f.size > aiFileMaxBytes ? ', zu groß für die direkte Übergabe' : ''}]`)
+      .join(' ');
+    const line = `[${TIME_FORMAT.format(new Date(m.ts))}] ${who}: ${m.text}${attachments ? (m.text ? ' ' : '') + attachments : ''}`;
     if (size + line.length > maxChars && lines.length) {
       lines.push('[… ältere Nachrichten ausgelassen …]');
       break;

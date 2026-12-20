@@ -175,7 +175,14 @@ export function mockFetch(script) {
     const u = String(url);
     const host = new URL(u).host;
     const provider = host.includes('anthropic') ? 'anthropic' : host.includes('openai') ? 'openai' : host.includes('x.ai') ? 'xai' : host.includes('github') ? 'github' : host;
-    const body = init.body ? JSON.parse(init.body) : undefined;
+    let body = init.body;
+    if (typeof body === 'string') {
+      try {
+        body = JSON.parse(body);
+      } catch {
+        // kein JSON
+      }
+    }
     calls.push({ provider, url: u, method: init.method || 'GET', headers: init.headers || {}, body });
     if (init.signal?.aborted) throw new DOMException('Abgebrochen', 'AbortError');
     const queue = script[provider];
@@ -185,4 +192,66 @@ export function mockFetch(script) {
   };
   fn.calls = calls;
   return fn;
+}
+
+/** R2-Bucket im Speicher (createMultipartUpload, resumeMultipartUpload, get mit range, delete). */
+export function memoryBucket() {
+  const objects = new Map();
+  const uploads = new Map();
+  return {
+    objects,
+    async createMultipartUpload(key) {
+      const uploadId = `u${uploads.size + 1}`;
+      uploads.set(uploadId, { key, parts: new Map() });
+      return { key, uploadId };
+    },
+    resumeMultipartUpload(key, uploadId) {
+      const upload = uploads.get(uploadId);
+      return {
+        async uploadPart(n, data) {
+          upload.parts.set(n, new Uint8Array(data));
+          return { partNumber: n, etag: `e${n}` };
+        },
+        async complete(parts) {
+          const chunks = parts.map((p) => upload.parts.get(p.partNumber));
+          const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+          let offset = 0;
+          for (const c of chunks) {
+            out.set(c, offset);
+            offset += c.length;
+          }
+          objects.set(key, out);
+          uploads.delete(uploadId);
+        },
+        async abort() {
+          uploads.delete(uploadId);
+        },
+      };
+    },
+    async get(key, options) {
+      const data = objects.get(key);
+      if (!data) return null;
+      const slice = options?.range ? data.subarray(options.range.offset, options.range.offset + options.range.length) : data;
+      return { body: new Response(slice).body, size: data.length };
+    },
+    async delete(key) {
+      objects.delete(key);
+    },
+  };
+}
+
+/** Anthropic-Stream mit Text und einer erzeugten Datei aus der Code-Ausführung. */
+export function anthropicFileStream({ text, fileId, containerId = 'cont_1' }) {
+  const ev = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+  return sse([
+    ev('message_start', { message: { usage: { input_tokens: 10 }, container: { id: containerId } } }),
+    ev('content_block_start', { index: 0, content_block: { type: 'server_tool_use', id: 'srv1', name: 'bash_code_execution', input: {} } }),
+    ev('content_block_stop', { index: 0 }),
+    ev('content_block_start', { index: 1, content_block: { type: 'bash_code_execution_tool_result', tool_use_id: 'srv1', content: { type: 'bash_code_execution_result', content: [{ type: 'bash_code_execution_output', file_id: fileId }] } } }),
+    ev('content_block_stop', { index: 1 }),
+    ev('content_block_start', { index: 2, content_block: { type: 'text', text: '' } }),
+    ev('content_block_delta', { index: 2, delta: { type: 'text_delta', text } }),
+    ev('content_block_stop', { index: 2 }),
+    ev('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } }),
+  ]);
 }

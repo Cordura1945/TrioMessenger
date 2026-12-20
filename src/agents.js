@@ -35,14 +35,15 @@ const ALL_WORDS = ['alle', 'all', 'team', 'ihr'];
 
 /**
  * Findet @-Erwähnungen in einem Text, in der Reihenfolge des Auftretens.
- * "@alle" zählt als alle Mitglieder.
+ * "@alle" zählt als alle Mitglieder. Zitierte Zeilen ("> …", z. B. beim Antworten) zählen nicht.
  * @returns {string[]} Agent-IDs ohne Dopplungen
  */
 export function findMentions(text) {
   const found = [];
   const pattern = /@([a-zäöüß]+)/gi;
+  const own = String(text || '').split('\n').filter((line) => !line.trimStart().startsWith('>')).join('\n');
   let match;
-  while ((match = pattern.exec(text || ''))) {
+  while ((match = pattern.exec(own))) {
     const word = match[1].toLowerCase();
     if (ALL_WORDS.includes(word)) {
       for (const id of AGENT_ORDER) if (!found.includes(id)) found.push(id);
