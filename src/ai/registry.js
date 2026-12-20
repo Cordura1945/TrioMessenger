@@ -9,7 +9,9 @@
 import { ApiKeyAuthProvider } from '../auth/providers.js';
 import { AnthropicClient } from './anthropic.js';
 import { registerGrok } from './grok.js';
-import { OpenAICompatibleClient } from './openai-compatible.js';
+import { OpenAIResponsesClient } from './openai-responses.js';
+
+export const OPENAI_TOOLS = [{ type: 'web_search' }, { type: 'code_interpreter', container: { type: 'auto' } }, { type: 'image_generation' }];
 
 export const PROVIDER_INFO = {
   anthropic: { label: 'Anthropic', keyHint: 'sk-ant-…', keyUrl: 'https://console.anthropic.com/settings/keys' },
@@ -51,15 +53,7 @@ export function createDefaultRegistry() {
   registry.register('openai', 'apiKey', {
     createAuth: ({ credentials }) => new ApiKeyAuthProvider({ credentials, name: 'openai' }),
     createClient: ({ model, auth, fetchImpl }) =>
-      new OpenAICompatibleClient({
-        provider: 'ChatGPT',
-        baseUrl: 'https://api.openai.com/v1',
-        model,
-        auth,
-        fetchImpl,
-        tokenParam: 'max_completion_tokens',
-        streamUsage: true,
-      }),
+      new OpenAIResponsesClient({ provider: 'ChatGPT', baseUrl: 'https://api.openai.com/v1', model, auth, fetchImpl, builtinTools: OPENAI_TOOLS }),
   });
 
   registerGrok(registry);

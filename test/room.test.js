@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { anthropicStream, makeRoom, mockFetch, openaiStream } from './harness.js';
+import { anthropicStream, makeRoom, mockFetch, responsesStream } from './harness.js';
 
 async function loggedIn(script, env = {}) {
   const fetchImpl = mockFetch(script);
@@ -48,8 +48,8 @@ describe('Gruppenchat', () => {
         () => anthropicStream({ text: 'Mach ich. ', tools: [{ id: 'tu1', name: 'task_create', args: { title: 'Drei Sternenmotive entwerfen', assignee: 'chatgpt' } }] }),
         () => anthropicStream({ text: 'Der Button ist eingeplant. @ChatGPT, deine Motive bitte.' }),
       ],
-      openai: [() => openaiStream({ text: 'Hier drei Motive: Mond, Komet, Laterne. @Grok, passt das für Kinder?' })],
-      xai: [() => openaiStream({ text: '[PASS]', usage: false })],
+      openai: [() => responsesStream({ text: 'Hier drei Motive: Mond, Komet, Laterne. @Grok, passt das für Kinder?' })],
+      xai: [() => responsesStream({ text: '[PASS]' })],
     });
     await t.say(t.ws, { type: 'send', text: '@Claude bau einen Sternen-Button' });
     await t.idle();
@@ -67,8 +67,8 @@ describe('Gruppenchat', () => {
     expect(second.at(-1).content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'tu1' });
     // ChatGPT sieht Claudes Nachricht und die Aufgabe
     const gptBody = t.fetchImpl.calls[2].body;
-    expect(gptBody.messages[1].content).toContain('Claude: Mach ich.');
-    expect(gptBody.messages[0].content).toContain('#1 [offen] → ChatGPT: Drei Sternenmotive entwerfen');
+    expect(gptBody.input[0].content.at(-1).text).toContain('Claude: Mach ich.');
+    expect(gptBody.instructions).toContain('#1 [offen] → ChatGPT: Drei Sternenmotive entwerfen');
     // Grok antwortet mit [PASS] → keine Nachricht
     expect(chat.some((m) => m.author === 'grok')).toBe(false);
     // Entwürfe wurden gestreamt und am Ende geleert
@@ -80,8 +80,8 @@ describe('Gruppenchat', () => {
 
   test('ohne @ antworten alle in der Reihenfolge ChatGPT → Grok → Claude', async () => {
     const t = await loggedIn({
-      openai: [() => openaiStream({ text: 'Idee A' })],
-      xai: [() => openaiStream({ text: 'Einwand B', usage: false })],
+      openai: [() => responsesStream({ text: 'Idee A' })],
+      xai: [() => responsesStream({ text: 'Einwand B' })],
       anthropic: [() => anthropicStream({ text: 'Plan C' })],
     });
     await t.say(t.ws, { type: 'send', text: 'Wie machen wir den Nachtmodus?' });
@@ -92,7 +92,7 @@ describe('Gruppenchat', () => {
 
   test('Rundenlimit stoppt Ping-Pong', async () => {
     const pingPong = () => anthropicStream({ text: '@ChatGPT du bist dran' });
-    const pongPing = () => openaiStream({ text: '@Claude nein, du' });
+    const pongPing = () => responsesStream({ text: '@Claude nein, du' });
     const t = await loggedIn({ anthropic: Array(10).fill(pingPong), openai: Array(10).fill(pongPing) });
     await t.say(t.ws, { type: 'settings', settings: { maxTurns: 3 } });
     await t.say(t.ws, { type: 'send', text: '@Claude los' });

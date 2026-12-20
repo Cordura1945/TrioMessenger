@@ -1,7 +1,8 @@
 // Grok (xAI): alles, was speziell für Grok ist, steht in dieser Datei.
 //
 // Heute (authType 'apiKey'):
-//   ApiKeyAuthProvider('xai') + OpenAICompatibleClient gegen https://api.x.ai/v1
+//   ApiKeyAuthProvider('xai') + OpenAIResponsesClient gegen https://api.x.ai/v1
+//   mit Grok-Werkzeugen: Websuche, Suche auf X, Code ausführen
 //
 // Später (authType 'session', z. B. Grok-Pro-Abo):
 //   SessionAuthProvider('xai:session') liest eine Session-JSON (wie GROK_AUTH_JSON)
@@ -18,8 +19,10 @@
 import { ApiKeyAuthProvider, SessionAuthProvider } from '../auth/providers.js';
 import { AIClient } from './client.js';
 import { OpenAICompatibleClient } from './openai-compatible.js';
+import { OpenAIResponsesClient } from './openai-responses.js';
 
 export const GROK_API_URL = 'https://api.x.ai/v1';
+export const GROK_TOOLS = [{ type: 'web_search' }, { type: 'x_search' }, { type: 'code_interpreter' }];
 
 /** Wenn die Session-Anmeldung dasselbe Protokoll wie die API nutzt, auf true setzen. */
 const useOpenAIFormatForSession = false;
@@ -28,7 +31,7 @@ export function registerGrok(registry) {
   registry.register('xai', 'apiKey', {
     createAuth: ({ credentials }) => new ApiKeyAuthProvider({ credentials, name: 'xai' }),
     createClient: ({ model, auth, fetchImpl }) =>
-      new OpenAICompatibleClient({ provider: 'Grok', baseUrl: GROK_API_URL, model, auth, fetchImpl, tokenParam: 'max_tokens' }),
+      new OpenAIResponsesClient({ provider: 'Grok', baseUrl: GROK_API_URL, model, auth, fetchImpl, builtinTools: GROK_TOOLS, inputFiles: false }),
   });
 
   registry.register('xai', 'session', {

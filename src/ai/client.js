@@ -4,15 +4,30 @@
 //   streamMessage(request) → AsyncIterable<AIStreamEvent>
 //   getModels()            → Promise<string[]>
 //
-// AIRequest  = { system, messages, tools?, maxTokens?, signal? }
-// AIResponse = { text, toolCalls: [{ id, name, args }], usage: { input, output }, stop }
+// AIRequest = {
+//   system, messages, tools?, maxTokens?, signal?,
+//   state?      // gespeicherter Zustand des Clients aus der letzten Runde (z. B. Container-ID)
+// }
+// AIResponse = {
+//   text,
+//   toolCalls: [{ id, name, args }],   // eigene Werkzeuge (Aufgaben, GitHub …)
+//   files: [{ filename, mimeType, bytes }],   // von der KI erzeugte Dateien (Code, Skills, Bilder)
+//   usage: { input, output },
+//   stop,
+//   raw?,       // anbieterspezifische Antwort für die nächste Werkzeug-Runde
+//   state?,     // neuer Zustand zum Speichern
+// }
 // AIStreamEvent:
-//   { type: 'text', delta }        Textstück
-//   { type: 'done', response }     Ende, vollständige AIResponse
+//   { type: 'text', delta }         Textstück
+//   { type: 'activity', text }      z. B. "sucht im Web", "führt Code aus"
+//   { type: 'done', response }      Ende, vollständige AIResponse
 //
 // Nachrichten im neutralen Format (jeder Client übersetzt selbst):
-//   { role: 'user', content }
-//   { role: 'assistant', content, toolCalls?: [{ id, name, args }] }
+//   { role: 'user', content }       content: Text oder Liste von Teilen:
+//        { type: 'text', text }
+//        { type: 'file', name, mimeType, size, bytes: () => Promise<Uint8Array>, refs }
+//          refs: { get(provider), set(provider, value) } – merkt sich z. B. Upload-IDs
+//   { role: 'assistant', content, toolCalls?, raw? }
 //   { role: 'tool', toolCallId, name, content }
 // Werkzeuge: { name, description, schema (JSON-Schema) }
 //
@@ -32,6 +47,11 @@ export class AIClient {
     this.model = model;
     this.auth = auth;
     this.fetchImpl = fetchImpl || ((...args) => fetch(...args));
+  }
+
+  /** Was der Client außer Text noch kann (für Systemanweisung und Einstellungen). */
+  get capabilities() {
+    return [];
   }
 
   /** Standard: Antwort aus dem Stream zusammensetzen. */
@@ -55,3 +75,27 @@ export class AIClient {
     return [];
   }
 }
+
+/** Neutrale Inhalte in Text und Dateien aufteilen. */
+export function splitContent(content) {
+  if (typeof content === 'string') return { text: content, files: [] };
+  const parts = Array.isArray(content) ? content : [];
+  return {
+    text: parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n\n'),
+    files: parts.filter((p) => p.type === 'file'),
+  };
+}
+
+export function toBase64(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+export function fromBase64(b64) {
+  const binary = atob(String(b64).replace(/\s/g, ''));
+  return Uint8Array.from(binary, (c) => c.charCodeAt(0));
+}
+
+export const isImage = (mime) => /^image\/(png|jpe?g|gif|webp)$/.test(mime || '');
+export const isPdf = (mime) => mime === 'application/pdf';

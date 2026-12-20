@@ -146,6 +146,25 @@ export function openaiStream({ text = '', tools = [], delayMs = 0, usage = true 
   return sse(out, { delayMs });
 }
 
+/** Responses-API-Stream (OpenAI und Grok): Text, Funktionsaufrufe, erzeugte Bilder. */
+export function responsesStream({ text = '', tools = [], images = [], id = 'resp_1', delayMs = 0 }) {
+  const ev = (o) => `event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`;
+  const out = [];
+  const output = [];
+  if (text) {
+    out.push(ev({ type: 'response.output_item.added', item: { type: 'message' } }));
+    for (const piece of text.match(/.{1,12}/gs)) out.push(ev({ type: 'response.output_text.delta', delta: piece }));
+    output.push({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text, annotations: [] }] });
+  }
+  for (const b64 of images) {
+    out.push(ev({ type: 'response.output_item.added', item: { type: 'image_generation_call' } }));
+    output.push({ type: 'image_generation_call', result: b64, output_format: 'png' });
+  }
+  for (const t of tools) output.push({ type: 'function_call', call_id: t.id, name: t.name, arguments: JSON.stringify(t.args) });
+  out.push(ev({ type: 'response.completed', response: { id, status: 'completed', output, usage: { input_tokens: 100, output_tokens: 30 } } }));
+  return sse(out, { delayMs });
+}
+
 /**
  * fetch-Mock: pro Anbieter eine Warteschlange von Antworten (Funktionen, die eine Response liefern).
  * Alle Anfragen werden mitgeschrieben.

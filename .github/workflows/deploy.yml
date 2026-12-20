@@ -4,7 +4,7 @@ name: Trio testen und veröffentlichen
 # Benötigtes Repo-Secret: CLOUDFLARE_API_TOKEN (nur Recht "Workers Scripts: Edit").
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
   workflow_dispatch:
 
