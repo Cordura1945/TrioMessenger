@@ -74,7 +74,7 @@ struct TrioWebView: UIViewRepresentable {
         let build = info?["CFBundleVersion"] as? String ?? "0"
         return """
         window.TRIO_NATIVE = {
-          platform: 'ios', version: '\(version)', build: '\(build)',
+          platform: 'ios', version: '\(version)', build: '\(build)', features: ['oauth', 'files'],
           post: function (message) { try { window.webkit.messageHandlers.trio.postMessage(message); } catch (e) {} }
         };
         (function () {
@@ -95,6 +95,7 @@ final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloa
     var lastResume = 0
     private var downloads: [ObjectIdentifier: URL] = [:]
     private var previewSource: PreviewSource?
+    private let oauth = OAuthLoopback()
 
     init(phase: Binding<LoadPhase>) {
         self.phase = phase
@@ -242,9 +243,26 @@ final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloa
             if let text = body["text"] as? String {
                 share([text])
             }
+        case "oauth":
+            guard let string = body["url"] as? String, let url = URL(string: string), url.scheme == "https" else { return }
+            let port = (body["port"] as? NSNumber)?.uint16Value ?? 1455
+            let path = body["path"] as? String ?? "/auth/callback"
+            oauth.start(url: url, port: port, path: path) { [weak self] result in
+                switch result {
+                case .success(let callback): self?.dispatch("trio:oauth", ["url": callback.absoluteString])
+                case .failure(let error): self?.dispatch("trio:oauth", ["error": error.localizedDescription])
+                }
+            }
         default:
             break
         }
+    }
+
+    /// Schickt ein Ereignis an die Oberfläche (window.addEventListener(name, …)).
+    private func dispatch(_ name: String, _ detail: [String: String]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: detail),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('\(name)', { detail: \(json) }))", completionHandler: nil)
     }
 
     // MARK: Downloads → Vorschau mit Teilen-Knopf

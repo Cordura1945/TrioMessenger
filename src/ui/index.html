@@ -298,6 +298,7 @@ const state = {
   messages: [], tasks: [], settings: null, agents: {}, order: [], credentials: {}, usage: {},
   busy: false, typing: null, drafts: {}, models: {}, replyTo: null, actionFor: null, unseen: 0,
   fileInfo: null, pending: [], deleted: new Set(), activity: {}, fileList: null,
+  login: {}, grokPoll: null,
 };
 
 function load(key) { try { return localStorage.getItem(key); } catch { return null; } }
@@ -414,6 +415,8 @@ function onMessage(m) {
       return renderList(false);
     case 'activity': state.activity[m.agent] = m.text; return renderHeader();
     case 'files': state.fileList = m; return renderSettings();
+    case 'chatgpt_login': return onChatGPTLogin(m);
+    case 'grok_login': return onGrokLogin(m);
     case 'file_deleted': state.deleted.add(m.id); return renderList(false);
     case 'typing': state.typing = m.agent; renderHeader(); return renderList(false);
     case 'busy': state.busy = m.busy; if (!m.busy) { state.drafts = {}; state.activity = {}; } renderHeader(); updateSend(); return renderList(false);
@@ -831,22 +834,79 @@ function filesCard() {
   </div>`;
 }
 
+const AUTH_LABELS = { apiKey: 'API-Key (Abrechnung pro Nutzung)', chatgpt: 'ChatGPT-Abo (Plus oder Pro)', session: 'Grok-Abo (SuperGrok / X Premium+)' };
+function loggedIn(a) { return !/nicht angemeldet/.test(a.authStatus || ''); }
+function chatgptBlock(a) {
+  const l = state.login.chatgpt || {};
+  const native = (window.TRIO_NATIVE?.features || []).includes('oauth');
+  let flow = '';
+  if (l.step === 'starting') flow = '<div class="hint">Anmeldung wird vorbereitet …</div>';
+  if (l.step === 'open' && !native) {
+    flow = `<div class="hint" style="margin-top:10px"><b>1.</b> <a href="${esc(l.url)}" target="_blank" rel="noopener">Bei OpenAI anmelden</a><br>
+      <b>2.</b> Danach zeigt der Browser „Seite kann nicht geöffnet werden“. Das ist richtig. Kopiere die Adresse oben (beginnt mit <code>http://127.0.0.1:1455</code>) und füge sie hier ein:</div>
+      <div class="inline" style="margin-top:6px"><input class="field" id="chatgptCallback" placeholder="http://127.0.0.1:1455/auth/callback?code=…" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="secondary" data-login-finish="chatgpt">Weiter</button></div>`;
+  }
+  if (l.step === 'open' && native) flow = '<div class="hint">Melde dich im OpenAI-Fenster an …</div>';
+  if (l.step === 'finishing') flow = '<div class="hint">Prüfe die Anmeldung …</div>';
+  if (l.step === 'error') flow = `<div class="hint danger">${esc(l.error)}</div>`;
+  return `<label class="lbl">ChatGPT-Abo <span class="pill ${loggedIn(a) ? 'ok' : ''}">${esc(a.authStatus)}</span></label>
+    <div class="inline"><button class="primary" style="flex:1" data-login="chatgpt">${loggedIn(a) ? 'Neu anmelden' : 'Mit ChatGPT anmelden'}</button>${loggedIn(a) ? '<button class="secondary" data-logout="chatgpt">Abmelden</button>' : ''}</div>
+    ${flow}
+    <div class="hint">Läuft über dein Plus- oder Pro-Abo (gemeinsames 5-Stunden-Limit). Im Abo kann ChatGPT im Web suchen, aber keine Bilder erzeugen und keinen Code ausführen – dafür bei Bedarf auf „API-Key“ umstellen.</div>`;
+}
+function grokBlock(a) {
+  const l = state.login.grok || {};
+  let flow = '';
+  if (l.step === 'starting') flow = '<div class="hint">Code wird angefordert …</div>';
+  if (l.step === 'code' || l.step === 'pending') {
+    flow = `<div class="card" style="background:var(--panel2);margin:10px 0 0;text-align:center">
+      <div class="hint" style="margin:0">Dein Code</div>
+      <div style="font:700 28px ui-monospace,Menlo,monospace;letter-spacing:3px;margin:6px 0">${esc(l.userCode || '')}</div>
+      <a class="primary" style="display:inline-block;text-decoration:none" href="${esc(l.verificationUriComplete || '')}" target="_blank" rel="noopener">Bei xAI bestätigen</a>
+      <div class="hint">Nach dem Bestätigen hierher zurückkommen – Trio erkennt es von selbst.</div></div>`;
+  }
+  if (l.step === 'error') flow = `<div class="hint danger">${esc(l.error)}</div>`;
+  return `<label class="lbl">Grok-Abo <span class="pill ${loggedIn(a) ? 'ok' : ''}">${esc(a.authStatus)}</span></label>
+    <div class="inline"><button class="primary" style="flex:1" data-login="grok">${loggedIn(a) ? 'Neu anmelden' : 'Mit Grok anmelden'}</button>${loggedIn(a) ? '<button class="secondary" data-logout="grok">Abmelden</button>' : ''}</div>
+    ${flow}
+    <details style="margin-top:8px"><summary class="hint">Erweitert: Session-JSON einfügen</summary>${credentialBlock('xai:session', 'Session-Daten (JSON)', '{"accessToken": "…", "refreshToken": "…"}', '', true)}</details>`;
+}
+function onChatGPTLogin(m) {
+  state.login.chatgpt = m;
+  if (m.step === 'open' && (window.TRIO_NATIVE?.features || []).includes('oauth')) native({ type: 'oauth', url: m.url, port: 1455, path: '/auth/callback' });
+  if (m.step === 'done') { state.login.chatgpt = {}; banner(`ChatGPT-Abo verbunden${m.email ? ` (${m.email})` : ''}`); setTimeout(() => banner(''), 3000); }
+  renderSettings();
+}
+window.addEventListener('trio:oauth', (e) => {
+  const d = e.detail || {};
+  if (d.url) { state.login.chatgpt = { step: 'finishing' }; send({ type: 'chatgpt_login_finish', url: d.url }); }
+  else state.login.chatgpt = { step: 'error', error: d.error || 'Anmeldung abgebrochen.' };
+  renderSettings();
+});
+function onGrokLogin(m) {
+  if (m.step === 'code') state.login.grok = m;
+  else if (m.step === 'pending') state.login.grok = { ...state.login.grok, step: 'pending', interval: m.interval || state.login.grok.interval };
+  else state.login.grok = m.step === 'done' ? {} : m;
+  clearTimeout(state.grokPoll);
+  if (m.step === 'code' || m.step === 'pending') state.grokPoll = setTimeout(() => send({ type: 'grok_login_poll' }), (state.login.grok.interval || 5) * 1000);
+  if (m.step === 'done') { banner(`Grok-Abo verbunden${m.email ? ` (${m.email})` : ''}`); setTimeout(() => banner(''), 3000); }
+  renderSettings();
+}
+
 function renderSettings() {
   const s = state.settings;
   if (!s) return;
   const focus = document.activeElement?.dataset?.key || document.activeElement?.dataset?.credInput;
   const typed = {};
   document.querySelectorAll('[data-cred-input]').forEach((el) => { if (el.value) typed[el.dataset.credInput] = el.value; });
+  const callbackTyped = document.getElementById('chatgptCallback')?.value;
   const agentCards = state.order.map((id) => {
     const a = state.agents[id], cfg = s.agents[id], c = COLORS[id];
     const models = state.models[id];
     const authSelect = a.authTypes.length > 1
-      ? `<label class="lbl">Anmeldung</label><select class="field" data-agent="${id}" data-field="authType">${a.authTypes.map((t) => `<option value="${t}" ${cfg.authType === t ? 'selected' : ''}>${t === 'apiKey' ? 'API-Key' : 'Session (vorbereitet)'}</option>`).join('')}</select>`
+      ? `<label class="lbl">Anmeldung</label><select class="field" data-agent="${id}" data-field="authType">${a.authTypes.map((t) => `<option value="${t}" ${cfg.authType === t ? 'selected' : ''}>${AUTH_LABELS[t] || t}</option>`).join('')}</select>`
       : '';
-    const cred = cfg.authType === 'session'
-      ? credentialBlock(`${a.provider}:session`, 'Session-Daten (JSON)', '{"accessToken": "…"} oder {"cookies": {…}}', '', true) +
-        '<div class="hint">Der Session-Client ist vorbereitet, aber noch nicht fertig. Bis dahin antwortet Grok nur mit API-Key.</div>'
-      : credentialBlock(a.provider, 'API-Key', a.keyHint, a.keyUrl, false);
+    const cred = cfg.authType === 'chatgpt' ? chatgptBlock(a) : cfg.authType === 'session' ? grokBlock(a) : credentialBlock(a.provider, 'API-Key', a.keyHint, a.keyUrl, false);
     return `<div class="card">
       <h3><span class="avatar" style="width:28px;height:28px;font-size:13px;background:${c.bg};color:${c.fg}">${c.icon}</span>${esc(a.name)} <small>${esc(a.providerLabel)} · ${esc(a.authStatus)}</small></h3>
       <div class="switch"><span>Im Chat aktiv</span><input type="checkbox" data-agent="${id}" data-field="enabled" ${cfg.enabled ? 'checked' : ''} aria-label="${esc(a.name)} aktiv"></div>
@@ -894,6 +954,7 @@ function renderSettings() {
       <div class="inline"><button class="secondary danger" id="clearChat">Verlauf leeren</button><button class="secondary" id="logout">Abmelden</button></div>
     </div>`;
 
+  if (callbackTyped && document.getElementById('chatgptCallback')) document.getElementById('chatgptCallback').value = callbackTyped;
   for (const [name, value] of Object.entries(typed)) {
     const el = document.querySelector(`[data-cred-input="${name}"]`);
     if (el) el.value = value;
@@ -926,6 +987,18 @@ $('settingsBody').addEventListener('click', (e) => {
   if (del) { e.preventDefault(); if (confirm('Zugangsdaten entfernen?')) send({ type: 'credential_delete', name: del.dataset.credDel }); return; }
   const models = e.target.closest('[data-models]');
   if (models) { models.textContent = 'Lade …'; send({ type: 'models', agent: models.dataset.models }); return; }
+  const login = e.target.closest('[data-login]');
+  if (login) { state.login[login.dataset.login] = { step: 'starting' }; send({ type: `${login.dataset.login}_login_start` }); renderSettings(); return; }
+  const logout = e.target.closest('[data-logout]');
+  if (logout) { if (confirm('Abmelden?')) send({ type: `${logout.dataset.logout}_logout` }); return; }
+  if (e.target.closest('[data-login-finish]')) {
+    const value = document.getElementById('chatgptCallback')?.value.trim();
+    if (!value) return;
+    state.login.chatgpt = { step: 'finishing' };
+    send({ type: 'chatgpt_login_finish', url: value });
+    renderSettings();
+    return;
+  }
   if (e.target.id === 'loadFiles') { e.target.textContent = 'Lade …'; send({ type: 'files_list' }); return; }
   const fdel = e.target.closest('[data-file-del]');
   if (fdel) { if (confirm('Datei endgültig löschen?')) send({ type: 'file_delete', id: fdel.dataset.fileDel }); return; }

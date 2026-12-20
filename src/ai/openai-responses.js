@@ -32,12 +32,15 @@ export class OpenAIResponsesClient extends AIClient {
    * @param {string} o.baseUrl         z. B. https://api.openai.com/v1
    * @param {object[]} [o.builtinTools] eingebaute Werkzeuge, z. B. [{ type: 'web_search' }]
    * @param {boolean} [o.inputFiles]   PDFs und andere Dateien als input_file mitsenden
+   * @param {boolean} [o.plan]         ChatGPT-Abo (Plan Usage): store:false, kein previous_response_id,
+   *                                   kein max_output_tokens; der Verlauf wird jede Runde ganz gesendet
    */
-  constructor({ provider, baseUrl, model, auth, fetchImpl, builtinTools = [], inputFiles = true }) {
+  constructor({ provider, baseUrl, model, auth, fetchImpl, builtinTools = [], inputFiles = true, plan = false }) {
     super({ provider, model, auth, fetchImpl });
     this.baseUrl = baseUrl;
     this.builtinTools = builtinTools;
     this.inputFiles = inputFiles;
+    this.plan = plan;
   }
 
   get capabilities() {
@@ -59,16 +62,18 @@ export class OpenAIResponsesClient extends AIClient {
   async *streamMessage(req) {
     const { base, headers } = await this.#auth();
     const tools = this.#tools(req.tools);
-    const { input, previousId } = await this.#input(req.messages);
-    const body = {
-      model: this.model,
-      instructions: req.system,
-      input,
-      stream: true,
-      max_output_tokens: req.maxTokens || 8192,
-      ...(tools.length ? { tools } : {}),
-      ...(previousId ? { previous_response_id: previousId } : {}),
-    };
+    const { input, previousId } = this.plan ? { input: await this.#fullInput(req.messages), previousId: null } : await this.#input(req.messages);
+    const body = this.plan
+      ? { model: this.model, instructions: req.system, input, stream: true, store: false, include: ['reasoning.encrypted_content'], ...(tools.length ? { tools } : {}) }
+      : {
+          model: this.model,
+          instructions: req.system,
+          input,
+          stream: true,
+          max_output_tokens: req.maxTokens || 8192,
+          ...(tools.length ? { tools } : {}),
+          ...(previousId ? { previous_response_id: previousId } : {}),
+        };
     const response = await request(this.provider, this.fetchImpl, `${base}/responses`, {
       headers: { accept: 'text/event-stream', ...headers },
       body,
@@ -96,7 +101,7 @@ export class OpenAIResponsesClient extends AIClient {
           final = event.response;
           break;
         case 'response.failed':
-          throw new Error(`${this.provider}: ${event.response?.error?.message || 'Antwort fehlgeschlagen'}`);
+          throw new Error(`${this.provider}: ${planError(event.response?.error) || event.response?.error?.message || 'Antwort fehlgeschlagen'}`);
         case 'error':
           throw new Error(`${this.provider}: ${event.message || event.error?.message || 'Fehler im Stream'}`);
         default:
@@ -145,8 +150,20 @@ export class OpenAIResponsesClient extends AIClient {
       files,
       usage: { input: res.usage?.input_tokens || 0, output: res.usage?.output_tokens || 0 },
       stop: res.status,
-      raw: { provider: 'responses', id: res.id },
+      raw: this.plan ? { provider: 'responses-plan', output: replayable(output) } : { provider: 'responses', id: res.id },
     };
+  }
+
+  /** Abo-Modus: ohne gespeicherte Antworten den ganzen Verlauf senden, inkl. Werkzeug-Runden. */
+  async #fullInput(messages) {
+    const input = [];
+    for (const m of messages) {
+      if (m.role === 'user') input.push({ role: 'user', content: await this.#userContent(m.content) });
+      else if (m.role === 'assistant' && m.raw?.provider === 'responses-plan') input.push(...m.raw.output);
+      else if (m.role === 'assistant' && m.content) input.push({ role: 'assistant', content: m.content });
+      else if (m.role === 'tool') input.push({ type: 'function_call_output', call_id: m.toolCallId, output: m.content });
+    }
+    return input;
   }
 
   /**
@@ -201,8 +218,31 @@ export class OpenAIResponsesClient extends AIClient {
   async getModels() {
     const { base, headers } = await this.#auth();
     const data = await requestJson(this.provider, this.fetchImpl, `${base}/models`, { method: 'GET', headers, timeoutMs: 20_000 });
+    // Abo-Modus: { models: [{ slug, visibility }] } in der Reihenfolge des Servers
+    if (Array.isArray(data.models)) return data.models.filter((m) => !m.visibility || m.visibility === 'list').map((m) => m.slug || m.id).filter(Boolean);
     return (data.data || []).map((m) => m.id).sort();
   }
+}
+
+/** Ausgabe-Elemente, die im nächsten Aufruf wieder als Eingabe gehen (Abo-Modus, store:false). */
+function replayable(output) {
+  const out = [];
+  for (const item of output) {
+    if (item.type === 'reasoning' && item.encrypted_content) out.push({ type: 'reasoning', id: item.id, summary: item.summary || [], encrypted_content: item.encrypted_content });
+    else if (item.type === 'function_call') out.push({ type: 'function_call', id: item.id, call_id: item.call_id, name: item.name, arguments: item.arguments });
+    else if (item.type === 'message') {
+      const text = (item.content || []).filter((c) => c.type === 'output_text').map((c) => ({ type: 'output_text', text: c.text || '' }));
+      if (text.length) out.push({ type: 'message', role: 'assistant', content: text });
+    }
+  }
+  return out;
+}
+
+function planError(error) {
+  if (!error) return '';
+  if (error.code === 'subscription_sharing_usage_limit_exceeded') return 'Das Nutzungslimit deines ChatGPT-Abos ist gerade erreicht. Es setzt sich nach einiger Zeit zurück (chatgpt.com/settings/usage).';
+  if (error.code === 'subscription_sharing_usage_unavailable') return 'Die Abo-Nutzung ist für dein Konto gerade nicht verfügbar.';
+  return '';
 }
 
 function guessMime(name = '') {

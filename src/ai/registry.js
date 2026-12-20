@@ -36,7 +36,7 @@ export class ClientRegistry {
   create({ provider, authType = 'apiKey', model, credentials, fetchImpl }) {
     const entry = this.entries.get(`${provider}:${authType}`) || this.entries.get(`${provider}:apiKey`);
     if (!entry) throw new Error(`Kein Client für ${provider} (${authType}) registriert.`);
-    const auth = entry.createAuth({ credentials });
+    const auth = entry.createAuth({ credentials, fetchImpl });
     return { auth, client: entry.createClient({ model, auth, fetchImpl }) };
   }
 }
@@ -46,7 +46,7 @@ export class ClientRegistry {
  * @param {object} [options]
  * @param {boolean} [options.chatgptOAuth]  Sign in with ChatGPT anbieten (Feature-Flag, Standard aus)
  */
-export function createDefaultRegistry({ chatgptOAuth = false } = {}) {
+export function createDefaultRegistry({ chatgptOAuth = true } = {}) {
   const registry = new ClientRegistry();
 
   registry.register('anthropic', 'apiKey', {

@@ -7,6 +7,8 @@ import { DurableObject } from 'cloudflare:workers';
 import { AGENT_ORDER, AGENTS, findMentions } from './agents.js';
 import { PROVIDER_INFO, createDefaultRegistry } from './ai/registry.js';
 import { CREDENTIAL_NAMES, CredentialStore } from './auth/credentials.js';
+import { GROK_CREDENTIAL, pollGrokDeviceLogin, startGrokDeviceLogin } from './auth/grok-session.js';
+import { CHATGPT_CREDENTIAL, CHATGPT_REDIRECT_URI, ChatGPTPlanAuthProvider, finishChatGPTLogin, revokeChatGPTSession, startChatGPTLogin } from './auth/openai-oauth.js';
 import { FileStore } from './files.js';
 import { PASS_TOKEN, buildSystemPrompt, buildTranscript, cleanReply } from './prompt.js';
 import { equalStrings, hashPassword, randomToken, sha256Hex, verifyPassword } from './security.js';
@@ -70,7 +72,7 @@ export class Room extends DurableObject {
       },
       env,
     );
-    this.registry = createDefaultRegistry({ chatgptOAuth: env.TRIO_CHATGPT_OAUTH === '1' });
+    this.registry = createDefaultRegistry({ chatgptOAuth: env.TRIO_CHATGPT_OAUTH !== '0' });
     this.fetchImpl = undefined; // für Tests austauschbar
 
     this.queue = [];
@@ -293,6 +295,20 @@ export class Room extends DurableObject {
         return this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
       case 'models':
         return this.sendModels(ws, msg.agent);
+      case 'chatgpt_login_start':
+        return this.chatgptLoginStart(ws);
+      case 'chatgpt_login_finish':
+        return this.chatgptLoginFinish(ws, String(msg.url || ''));
+      case 'chatgpt_logout':
+        return this.chatgptLogout();
+      case 'grok_login_start':
+        return this.grokLoginStart(ws);
+      case 'grok_login_poll':
+        return this.grokLoginPoll(ws);
+      case 'grok_logout':
+        await this.credentials.delete(GROK_CREDENTIAL);
+        this.saveSettings({ agents: { grok: { authType: 'apiKey' } } });
+        return this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
       case 'files_list':
         return this.send(ws, { type: 'files', usage: this.files.usage(), info: this.files.info, files: this.files.list() });
       case 'file_delete': {
@@ -311,6 +327,124 @@ export class Room extends DurableObject {
         return this.send(ws, { type: 'auth_required', setup: false });
       default:
         return undefined;
+    }
+  }
+
+  // ---------------------------------------------------------------- Abo-Anmeldungen
+
+  get http() {
+    return this.fetchImpl || ((...args) => fetch(...args));
+  }
+
+  getKey(key) {
+    try {
+      return JSON.parse(this.sql.exec('SELECT value FROM settings WHERE key = ?', key).toArray()[0]?.value || 'null');
+    } catch {
+      return null;
+    }
+  }
+
+  setKey(key, value) {
+    if (value == null) return this.sql.exec('DELETE FROM settings WHERE key = ?', key);
+    this.sql.exec('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, JSON.stringify(value));
+  }
+
+  /** Feste ext_agent_host_id dieses Servers (für das ChatGPT-Abo). */
+  hostId() {
+    let id = this.getKey('chatgpt:host_id');
+    if (!id) {
+      id = `urn:uuid:${crypto.randomUUID()}`;
+      this.setKey('chatgpt:host_id', id);
+    }
+    return id;
+  }
+
+  async chatgptLoginStart(ws) {
+    try {
+      const existing = await new ChatGPTPlanAuthProvider({ credentials: this.credentials }).load();
+      const { url, pending } = await startChatGPTLogin({ hostId: this.hostId(), clientId: existing?.clientId, loginHint: existing?.email || undefined });
+      this.setKey('login:chatgpt', pending);
+      this.send(ws, { type: 'chatgpt_login', step: 'open', url, redirect: CHATGPT_REDIRECT_URI });
+    } catch (error) {
+      this.send(ws, { type: 'chatgpt_login', step: 'error', error: error.message });
+    }
+  }
+
+  async chatgptLoginFinish(ws, callbackUrl) {
+    try {
+      const session = await finishChatGPTLogin({
+        callbackUrl,
+        pending: this.getKey('login:chatgpt'),
+        hostId: this.hostId(),
+        fetchImpl: this.http,
+        ...(this.verifyIdToken ? { verifyIdToken: this.verifyIdToken } : {}),
+      });
+      this.setKey('login:chatgpt', null);
+      await this.credentials.set(CHATGPT_CREDENTIAL, JSON.stringify(session));
+      this.saveSettings({ agents: { chatgpt: { authType: 'chatgpt', enabled: true } } });
+      await this.pickModelAfterLogin('chatgpt');
+      this.send(ws, { type: 'chatgpt_login', step: 'done', email: session.email });
+      this.addEvent(`✅ ChatGPT läuft jetzt über dein ChatGPT-Abo${session.email ? ` (${session.email})` : ''}.`);
+      this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
+    } catch (error) {
+      this.send(ws, { type: 'chatgpt_login', step: 'error', error: error.message });
+    }
+  }
+
+  async chatgptLogout() {
+    const auth = new ChatGPTPlanAuthProvider({ credentials: this.credentials });
+    const session = await auth.load();
+    if (session) await revokeChatGPTSession(session, this.http);
+    // client_id und Host-ID bleiben, damit eine neue Anmeldung dieselbe Registrierung nutzt.
+    if (session?.clientId) await this.credentials.set(CHATGPT_CREDENTIAL, JSON.stringify({ clientId: session.clientId, email: session.email }));
+    else await this.credentials.delete(CHATGPT_CREDENTIAL);
+    this.saveSettings({ agents: { chatgpt: { authType: 'apiKey' } } });
+    this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
+  }
+
+  async grokLoginStart(ws) {
+    try {
+      const { show, pending } = await startGrokDeviceLogin(this.http);
+      this.setKey('login:grok', pending);
+      this.send(ws, { type: 'grok_login', step: 'code', ...show });
+    } catch (error) {
+      this.send(ws, { type: 'grok_login', step: 'error', error: error.message });
+    }
+  }
+
+  async grokLoginPoll(ws) {
+    const pending = this.getKey('login:grok');
+    if (!pending) return this.send(ws, { type: 'grok_login', step: 'error', error: 'Keine Anmeldung offen – bitte neu starten.' });
+    if (Date.now() - pending.lastPoll < pending.interval * 1000 - 500) return this.send(ws, { type: 'grok_login', step: 'pending' });
+    pending.lastPoll = Date.now();
+    this.setKey('login:grok', pending);
+    try {
+      const result = await pollGrokDeviceLogin(pending, this.http);
+      if (result.status === 'pending') {
+        this.setKey('login:grok', { ...pending, interval: result.interval });
+        return this.send(ws, { type: 'grok_login', step: 'pending', interval: result.interval });
+      }
+      this.setKey('login:grok', null);
+      await this.credentials.set(GROK_CREDENTIAL, JSON.stringify(result.session));
+      this.saveSettings({ agents: { grok: { authType: 'session', enabled: true } } });
+      await this.pickModelAfterLogin('grok');
+      this.send(ws, { type: 'grok_login', step: 'done', email: result.session.email });
+      this.addEvent(`✅ Grok läuft jetzt über dein Grok-Abo${result.session.email ? ` (${result.session.email})` : ''}.`);
+      this.broadcast({ type: 'settings', ...(await this.settingsPayload()) });
+    } catch (error) {
+      this.setKey('login:grok', null);
+      this.send(ws, { type: 'grok_login', step: 'error', error: error.message });
+    }
+  }
+
+  /** Nach der Anmeldung ein Modell wählen, das das Konto wirklich hat. */
+  async pickModelAfterLogin(agentId) {
+    try {
+      const models = await this.clientFor(agentId).client.getModels();
+      const current = this.settings().agents[agentId].model;
+      if (models.length && !models.includes(current)) this.saveSettings({ agents: { [agentId]: { model: models[0] } } });
+    } catch {
+      // Modellliste nicht verfügbar – Einstellung bleibt
     }
   }
 
