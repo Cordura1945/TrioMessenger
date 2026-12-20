@@ -53,6 +53,10 @@ export function makeRoom({ env = {}, fetchImpl } = {}) {
   const sockets = [];
   const ctx = {
     storage: {
+      alarm: null,
+      async setAlarm(time) {
+        this.alarm = time;
+      },
       sql: {
         exec(query, ...bindings) {
           const rows = db.query(query).all(...bindings);
