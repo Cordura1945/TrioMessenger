@@ -1,0 +1,133 @@
+name: iPhone-App bauen
+
+# Baut die Trio-App, macht Simulator-Screenshots und veröffentlicht eine
+# UNSIGNIERTE .ipa. Signieren und Installieren übernimmt Feather auf dem iPhone.
+# Feste Download-Adresse: …/releases/download/app-latest/Trio.ipa
+# Feather-Quelle:         …/releases/download/app-latest/source.json
+on:
+  push:
+    branches: [main, dev, 'claude/**']
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  app:
+    name: App bauen und .ipa veröffentlichen
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: ios
+    env:
+      VERSION: 1.0.${{ github.run_number }}
+      BUILD: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Werkzeuge
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Simulator wählen
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime, items in sorted(devices.items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for d in items:
+                  if d["name"].startswith("iPhone") and d.get("isAvailable"):
+                      print(d["udid"]); sys.exit(0)
+          sys.exit(1)')
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Für den Simulator bauen
+        run: |
+          xcodebuild -project Trio.xcodeproj -scheme Trio -configuration Debug \
+            -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO MARKETING_VERSION=$VERSION CURRENT_PROJECT_VERSION=$BUILD \
+            build > build-sim.log 2>&1 || true
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" build-sim.log | tail -40
+          if ! grep -q "BUILD SUCCEEDED" build-sim.log; then
+            # Fehler als Anmerkungen ausgeben, damit sie auch ohne Logs lesbar sind
+            grep -E "error:" build-sim.log | sed 's|.*/ios/||' | sort -u | head -10 | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          fi
+
+      - name: Screenshots im Simulator
+        run: |
+          UDID=${{ steps.sim.outputs.udid }}
+          APP=build/Build/Products/Debug-iphonesimulator/Trio.app
+          mkdir -p screenshots
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch "$UDID" com.cordura1945.trio
+          sleep 15; xcrun simctl io "$UDID" screenshot screenshots/1-anmeldung.png
+          xcrun simctl terminate "$UDID" com.cordura1945.trio || true
+          xcrun simctl launch "$UDID" com.cordura1945.trio -serverURL https://trio-test.invalid
+          sleep 10; xcrun simctl io "$UDID" screenshot screenshots/2-keine-verbindung.png
+          ls -l screenshots
+
+      - name: Release-Build für iPhone (ohne Signatur)
+        run: |
+          xcodebuild -project Trio.xcodeproj -scheme Trio -configuration Release \
+            -sdk iphoneos -destination "generic/platform=iOS" -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION=$VERSION CURRENT_PROJECT_VERSION=$BUILD \
+            build > build-ipa.log 2>&1 || true
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" build-ipa.log | tail -20
+          if ! grep -q "BUILD SUCCEEDED" build-ipa.log; then
+            grep -E "error:" build-ipa.log | sed 's|.*/ios/||' | sort -u | head -10 | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          fi
+          rm -rf Payload && mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Trio.app Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload Trio.ipa
+          ls -lh Trio.ipa
+
+      - name: Feather-Quelle schreiben
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os
+          repo = os.environ["GITHUB_REPOSITORY"]
+          base = f"https://github.com/{repo}/releases/download/app-latest"
+          version = os.environ["VERSION"]
+          size = os.path.getsize("Trio.ipa")
+          today = datetime.date.today().isoformat()
+          app = {
+              "name": "Trio",
+              "bundleIdentifier": "com.cordura1945.trio",
+              "developerName": "Cordura1945",
+              "subtitle": "Claude, ChatGPT und Grok im Gruppenchat",
+              "localizedDescription": "Gruppenchat mit Claude, ChatGPT und Grok für gemeinsame Projekte.",
+              "iconURL": f"https://raw.githubusercontent.com/{repo}/{os.environ['GITHUB_SHA']}/ios/Trio/Assets.xcassets/AppIcon.appiconset/icon-1024.png",
+              "tintColor": "a7b0ff",
+              "versions": [{"version": version, "buildVersion": os.environ["BUILD"], "date": today,
+                            "downloadURL": f"{base}/Trio.ipa", "size": size, "minOSVersion": "17.0"}],
+              "version": version, "versionDate": today, "downloadURL": f"{base}/Trio.ipa", "size": size,
+          }
+          json.dump({"name": "Trio", "identifier": "com.cordura1945.trio.source", "apps": [app], "news": []},
+                    open("source.json", "w"), indent=2)
+          PY
+
+      - name: Als Release „app-latest“ veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete app-latest --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create app-latest Trio.ipa source.json screenshots/*.png \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Trio-App $VERSION (unsigniert)" \
+            --notes "Unsignierte .ipa (iOS 17+) aus ${GITHUB_REF_NAME}. In Feather importieren, signieren und installieren. Feather-Quelle: https://github.com/${GITHUB_REPOSITORY}/releases/download/app-latest/source.json"
