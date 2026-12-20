@@ -144,6 +144,10 @@ footer{padding:6px 8px calc(env(safe-area-inset-bottom) + 6px);background:var(--
 .pend.err .pname{color:var(--danger)}
 .pend .px{position:absolute;top:3px;right:3px;width:22px;height:22px;border-radius:50%;border:0;background:#000a;color:#fff;font-size:14px;line-height:1;display:grid;place-items:center;z-index:1}
 #replyBar{display:flex;align-items:center;gap:8px;margin:0 0 6px 46px}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:0 0 7px;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;border:1px solid var(--line);background:var(--panel2);border-radius:999px;padding:5px 12px;font-size:14px;font-weight:650}
+.chip:active{filter:brightness(1.15)}
 #replyBar .quote{flex:1;margin:0;background:var(--panel2)}
 #replyBar button{border:0;background:none;color:var(--muted);font-size:22px;line-height:1;padding:2px 6px}
 .composer{display:flex;gap:6px;align-items:flex-end}
@@ -249,6 +253,7 @@ table.usage td:first-child,table.usage th:first-child{text-align:left}
       <div id="mentionBox" hidden></div>
       <div id="approvals" hidden></div>
       <div id="pending" hidden></div>
+      <div class="chips" id="chips"></div>
       <div id="replyBar" hidden><div class="quote" id="replyQuote"></div><button type="button" id="replyCancel" aria-label="Antwort abbrechen">×</button></div>
       <form class="composer" id="composer">
         <button class="attach" type="button" id="attachBtn" aria-label="Datei anhängen" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
@@ -438,7 +443,7 @@ function onMessage(m) {
     case 'typing': state.typing = m.agent; renderHeader(); return renderList(false);
     case 'busy': state.busy = m.busy; if (!m.busy) { state.drafts = {}; state.activity = {}; } renderHeader(); updateSend(); return renderList(false);
     case 'tasks': state.tasks = m.tasks; return renderTasks();
-    case 'settings': applySettings(m); renderHeader(); updatePlaceholder(); if (!$('settingsSheet').hidden) renderSettings(); return;
+    case 'settings': applySettings(m); renderHeader(); renderChips(); updatePlaceholder(); if (!$('settingsSheet').hidden) renderSettings(); return;
     case 'models': state.models[m.agent] = m; return renderSettings();
     case 'cleared': state.messages = []; return renderList(true);
     case 'error': return banner(m.text, true);
@@ -471,7 +476,26 @@ $('loginForm').onsubmit = (e) => {
 function showChat() { $('login').hidden = true; $('chat').hidden = false; }
 
 // ---------- Darstellung
-function renderAll() { renderHeader(); updatePlaceholder(); updateSend(); renderList(true); renderTasks(); }
+function renderAll() { renderHeader(); renderChips(); updatePlaceholder(); updateSend(); renderList(true); renderTasks(); }
+
+// ---------- @-Leiste: Mitglied antippen = ansprechen
+function renderChips() {
+  const enabled = state.order.filter((id) => state.settings?.agents[id]?.enabled);
+  $('chips').innerHTML = [
+    ...enabled.map((id) => `<button class="chip" type="button" data-mention="${esc(state.agents[id].name)}" style="color:${COLORS[id].fg}">@${esc(state.agents[id].name)}</button>`),
+    '<button class="chip" type="button" data-mention="alle">@alle</button>',
+  ].join('');
+}
+$('chips').addEventListener('pointerdown', (e) => e.preventDefault());
+$('chips').onclick = (e) => {
+  const chip = e.target.closest('[data-mention]');
+  if (!chip) return;
+  const tag = `@${chip.dataset.mention}`;
+  if (!input.value.includes(tag)) input.value = `${tag} ${input.value.replace(/^\s+/, '')}`;
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+  autosize(); updateSend(); hideMentions();
+};
 
 function renderHeader() {
   const sub = $('subtitle');
