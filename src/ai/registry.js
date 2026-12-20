@@ -9,9 +9,9 @@
 import { ApiKeyAuthProvider } from '../auth/providers.js';
 import { AnthropicClient } from './anthropic.js';
 import { registerGrok } from './grok.js';
-import { OpenAIResponsesClient } from './openai-responses.js';
+import { registerOpenAI } from './openai.js';
 
-export const OPENAI_TOOLS = [{ type: 'web_search' }, { type: 'code_interpreter', container: { type: 'auto' } }, { type: 'image_generation' }];
+export { OPENAI_TOOLS } from './openai.js';
 
 export const PROVIDER_INFO = {
   anthropic: { label: 'Anthropic', keyHint: 'sk-ant-…', keyUrl: 'https://console.anthropic.com/settings/keys' },
@@ -41,8 +41,12 @@ export class ClientRegistry {
   }
 }
 
-/** Standard-Belegung: alle drei Anbieter mit API-Key, Grok zusätzlich mit vorbereiteter Session. */
-export function createDefaultRegistry() {
+/**
+ * Standard-Belegung: alle drei Anbieter mit API-Key, Grok zusätzlich mit vorbereiteter Session.
+ * @param {object} [options]
+ * @param {boolean} [options.chatgptOAuth]  Sign in with ChatGPT anbieten (Feature-Flag, Standard aus)
+ */
+export function createDefaultRegistry({ chatgptOAuth = false } = {}) {
   const registry = new ClientRegistry();
 
   registry.register('anthropic', 'apiKey', {
@@ -50,12 +54,7 @@ export function createDefaultRegistry() {
     createClient: ({ model, auth, fetchImpl }) => new AnthropicClient({ model, auth, fetchImpl }),
   });
 
-  registry.register('openai', 'apiKey', {
-    createAuth: ({ credentials }) => new ApiKeyAuthProvider({ credentials, name: 'openai' }),
-    createClient: ({ model, auth, fetchImpl }) =>
-      new OpenAIResponsesClient({ provider: 'ChatGPT', baseUrl: 'https://api.openai.com/v1', model, auth, fetchImpl, builtinTools: OPENAI_TOOLS }),
-  });
-
+  registerOpenAI(registry, { oauthEnabled: chatgptOAuth });
   registerGrok(registry);
   return registry;
 }

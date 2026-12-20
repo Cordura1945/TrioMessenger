@@ -60,7 +60,7 @@ export class Room extends DurableObject {
       },
       env,
     );
-    this.registry = createDefaultRegistry();
+    this.registry = createDefaultRegistry({ chatgptOAuth: env.TRIO_CHATGPT_OAUTH === '1' });
     this.fetchImpl = undefined; // für Tests austauschbar
 
     this.queue = [];
