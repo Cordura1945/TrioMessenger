@@ -404,6 +404,7 @@ function onMessage(m) {
       state.authed = true;
       Object.assign(state, { messages: m.messages, tasks: m.tasks, busy: m.busy, typing: m.typing, drafts: {}, fileInfo: m.files || null, approvals: m.approvals || [] });
       renderApprovals();
+      if (m.grokLogin) { onGrokLogin(m.grokLogin); setTimeout(() => grokPollTick(true), 300); }
       $('attachBtn').hidden = !state.fileInfo;
       applySettings(m);
       showChat();
@@ -936,14 +937,26 @@ window.addEventListener('trio:oauth', (e) => {
   renderSettings();
 });
 function onGrokLogin(m) {
-  if (m.step === 'code') state.login.grok = m;
-  else if (m.step === 'pending') state.login.grok = { ...state.login.grok, step: 'pending', interval: m.interval || state.login.grok.interval };
+  if (m.step === 'code') state.login.grok = { ...m, lastSent: Date.now() };
+  else if (m.step === 'pending') state.login.grok = { ...state.login.grok, ...m, step: 'pending' };
+  else if (m.step === 'idle') { if (['code', 'pending'].includes(state.login.grok?.step)) state.login.grok = {}; }
   else state.login.grok = m.step === 'done' ? {} : m;
-  clearTimeout(state.grokPoll);
-  if (m.step === 'code' || m.step === 'pending') state.grokPoll = setTimeout(() => send({ type: 'grok_login_poll' }), (state.login.grok.interval || 5) * 1000);
+  const waiting = ['code', 'pending'].includes(state.login.grok?.step);
+  if (waiting && !state.grokPoll) state.grokPoll = setInterval(grokPollTick, 2000);
+  if (!waiting && state.grokPoll) { clearInterval(state.grokPoll); state.grokPoll = null; }
   if (m.step === 'done') { banner(`Grok-Abo verbunden${m.email ? ` (${m.email})` : ''}`); setTimeout(() => banner(''), 3000); }
   renderSettings();
 }
+/** Fragt regelmäßig nach – und sofort, wenn die App wieder im Vordergrund ist. */
+function grokPollTick(force) {
+  const g = state.login.grok;
+  if (!['code', 'pending'].includes(g?.step) || state.ws?.readyState !== 1) return;
+  if (!force && Date.now() - (g.lastSent || 0) < (g.interval || 5) * 1000) return;
+  g.lastSent = Date.now();
+  send({ type: 'grok_login_poll' });
+}
+window.addEventListener('trio:resume', () => setTimeout(() => grokPollTick(true), 800));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(() => grokPollTick(true), 800); });
 
 function renderSettings() {
   const s = state.settings;
