@@ -110,7 +110,31 @@ await page.waitForTimeout(300);
 await page.screenshot({ path: `${out}/11_aufgaben.png` });
 await page.click('#tasksSheet [data-close]');
 
+// Mehrere Chats: + → nur Grok, schreiben, zurück, Claude rauswerfen
+await page.click('#tabs [data-chat-new]');
+await page.waitForSelector('#chatSheet:not([hidden])');
+await page.fill('#chatName', 'Grok solo');
+for (const id of ['chatgpt', 'venice', 'claude']) await page.uncheck(`#chatMembers [data-member="${id}"]`);
+await page.screenshot({ path: `${out}/12_neuer_chat.png` });
+await page.click('#chatSave');
+await page.waitForFunction(() => document.querySelector('#tabs .tab.active')?.textContent.includes('Grok solo'));
+const soloChips = await page.evaluate(() => [...document.querySelectorAll('#chips .chip')].map((c) => c.textContent));
+await page.fill('#input', 'Nur du und ich?');
+await page.keyboard.press('Enter');
+await idle();
+await page.screenshot({ path: `${out}/13_grok_chat.png` });
+await page.click('#tabs .tab:first-child');
+await page.waitForFunction(() => document.getElementById('chatName2').textContent === 'Trio');
+await page.click('#chatTitle');
+await page.waitForSelector('#chatSheet:not([hidden])');
+await page.uncheck('#chatMembers [data-member="claude"]');
+await page.click('#chatSave');
+await page.waitForFunction(() => [...document.querySelectorAll('.event')].some((e) => e.textContent.includes('Claude ist nicht mehr')));
+await page.screenshot({ path: `${out}/14_rausgeworfen.png` });
+console.log('Grok-Chat @-Leiste:', soloChips.join(' '));
+
 const info = await page.evaluate(() => ({
+  tabs: [...document.querySelectorAll('#tabs .tab')].map((t) => t.textContent),
   ai: [...document.querySelectorAll('.row.ai .name')].map((e) => e.textContent),
   quotes: document.querySelectorAll('.bubble .quote').length,
   images: document.querySelectorAll('.bubble img.media').length,
