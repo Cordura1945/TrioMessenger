@@ -140,11 +140,11 @@ table.usage td:first-child,table.usage th:first-child{text-align:left}
 </head>
 <body>
 <div id="app">
-  <section id="login" hidden>
+  <section id="login">
     <div class="logo" style="width:64px;height:64px;border-radius:20px"><svg width="38" height="38" viewBox="0 0 40 40" aria-hidden="true"><circle cx="15" cy="15" r="9" fill="#ef9a74"/><circle cx="26" cy="15" r="9" fill="#a7b0ff" opacity=".9"/><circle cx="20.5" cy="25" r="9" fill="#5fd4b0" opacity=".9"/></svg></div>
     <h1>Trio</h1>
-    <p id="loginText">Dein Gruppenchat mit Claude, ChatGPT und Grok.</p>
-    <form id="loginForm">
+    <p id="loginText">Verbinde …</p>
+    <form id="loginForm" hidden>
       <input class="field" id="password" type="password" autocomplete="current-password" placeholder="Passwort" required minlength="1">
       <button class="primary" id="loginBtn" type="submit">Anmelden</button>
       <div class="err" id="loginErr" role="alert"></div>
@@ -248,6 +248,7 @@ function connect() {
     state.authed = false;
     const wait = Math.min(10000, 800 * 2 ** state.retry++);
     setStatus('Verbindung getrennt – neuer Versuch …');
+    if ($('loginForm').hidden) $('loginText').textContent = 'Keine Verbindung zum Server – neuer Versuch …';
     setTimeout(connect, wait);
   };
 }
@@ -298,7 +299,7 @@ function applySettings(m) {
 // ---------- Anmeldung
 function showLogin(setup, error) {
   state.authed = false;
-  $('chat').hidden = true; $('login').hidden = false;
+  $('chat').hidden = true; $('login').hidden = false; $('loginForm').hidden = false;
   $('tasksSheet').hidden = true; $('settingsSheet').hidden = true;
   $('loginForm').dataset.mode = setup ? 'setup' : 'login';
   $('loginText').textContent = setup
@@ -481,7 +482,7 @@ function renderSettings() {
 
   $('settingsBody').innerHTML = `
     <div class="card"><h3>Du und das Projekt</h3>
-      <label class="lbl">Dein Name im Chat</label><input class="field" data-key="userName" value="${esc(s.userName)}" placeholder="z. B. Florian" maxlength="40">
+      <label class="lbl">Dein Name im Chat</label><input class="field" data-key="userName" value="${esc(s.userName)}" placeholder="Dein Vorname" maxlength="40">
       <label class="lbl">Worum geht es? (sehen alle KIs)</label><textarea class="field" data-key="project" rows="4">${esc(s.project)}</textarea>
     </div>
     ${agentCards}

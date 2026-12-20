@@ -58,6 +58,8 @@ export default {
         return new Response(MANIFEST, { headers: { 'content-type': 'application/manifest+json' } });
       case '/icon.svg':
         return new Response(ICON_SVG, { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' } });
+      case '/health':
+        return env.ROOM.get(env.ROOM.idFromName('main')).fetch(new Request(new URL('/health', url)));
       case '/icon-180.png':
         return new Response(await iconPng(), { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' } });
       default:

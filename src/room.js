@@ -79,6 +79,9 @@ export class Room extends DurableObject {
   // ---------------------------------------------------------------- Verbindung
 
   async fetch(request) {
+    if (new URL(request.url).pathname === '/health') {
+      return Response.json({ ok: true, setup: !this.env.APP_PASSWORD && !this.passwordRecord() });
+    }
     if (request.headers.get('upgrade') !== 'websocket') return new Response('Erwarte WebSocket', { status: 426 });
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);

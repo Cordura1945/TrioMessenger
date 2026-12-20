@@ -9,6 +9,8 @@ Aufgaben auf ein gemeinsames Board. Optional lesen sie ein GitHub-Repo und schla
 
 Läuft als Cloudflare Worker mit einem Durable Object (Chatraum mit SQLite-Speicher).
 
+Live: https://trio-chat.iphone5-florian.workers.dev · Statuscheck: `/health`
+
 ## Aufbau
 
 ```
