@@ -106,6 +106,17 @@ header{display:flex;align-items:center;gap:11px;padding:calc(env(safe-area-inset
 #toBottom svg{width:22px;height:22px}
 #toBottom .badge{top:-6px;right:-4px}
 
+/* Anhänge in Blasen */
+.files{display:flex;flex-direction:column;gap:5px;margin:2px 0 4px}
+.files .media{display:block;max-width:min(260px,100%);max-height:320px;border-radius:11px;background:var(--panel2);object-fit:cover}
+.files video.media,.files audio{width:min(260px,100%)}
+.filecard{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:11px;background:color-mix(in srgb,var(--text) 7%,transparent);color:inherit;text-decoration:none;min-width:200px;max-width:280px}
+.filecard .ficon{width:36px;height:36px;border-radius:9px;display:grid;place-items:center;font-size:18px;background:color-mix(in srgb,var(--text) 10%,transparent);flex:none}
+.filecard b{display:block;font-weight:600;font-size:14.5px;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:200px}
+.filecard small{display:block;font-size:12px;opacity:.7}
+.filecard.gone{opacity:.55}
+.meta.static{position:static;display:block;text-align:right;margin-top:2px}
+
 /* Eingabe */
 footer{padding:6px 8px calc(env(safe-area-inset-bottom) + 6px);background:var(--bar);border-top:1px solid var(--line);position:relative}
 #mentionBox{position:absolute;left:8px;right:8px;bottom:calc(100% + 6px);background:var(--bar);border-radius:14px;box-shadow:0 4px 20px rgba(0,0,0,.25);overflow:hidden;border:1px solid var(--line)}
@@ -113,6 +124,16 @@ footer{padding:6px 8px calc(env(safe-area-inset-bottom) + 6px);background:var(--
 #mentionBox button:active,#mentionBox button.active{background:var(--panel2)}
 #mentionBox .avatar{width:28px;height:28px;font-size:13px}
 #mentionBox small{color:var(--muted);font-size:12.5px;margin-left:auto}
+#pending{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 8px 46px;scrollbar-width:none}
+#pending::-webkit-scrollbar{display:none}
+.pend{position:relative;flex:none;width:78px;height:78px;border-radius:12px;background:var(--panel2);overflow:hidden;border:1px solid var(--line);display:flex;flex-direction:column;justify-content:flex-end}
+.pend img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.pend .pname{position:relative;font-size:10.5px;line-height:1.2;padding:3px 5px;background:color-mix(in srgb,var(--bar) 80%,transparent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pend .pbar{position:absolute;left:0;bottom:0;height:3px;background:var(--accent);transition:width .2s}
+.pend .pbig{position:absolute;top:8px;left:0;right:0;text-align:center;font-size:24px}
+.pend.err{border-color:var(--danger)}
+.pend.err .pname{color:var(--danger)}
+.pend .px{position:absolute;top:3px;right:3px;width:22px;height:22px;border-radius:50%;border:0;background:#000a;color:#fff;font-size:14px;line-height:1;display:grid;place-items:center;z-index:1}
 #replyBar{display:flex;align-items:center;gap:8px;margin:0 0 6px 46px}
 #replyBar .quote{flex:1;margin:0;background:var(--panel2)}
 #replyBar button{border:0;background:none;color:var(--muted);font-size:22px;line-height:1;padding:2px 6px}
@@ -165,6 +186,12 @@ table.usage{width:100%;border-collapse:collapse;font-size:13.5px}
 table.usage td,table.usage th{padding:6px 4px;text-align:right;border-bottom:1px solid var(--line)}
 table.usage th{color:var(--muted);font-weight:500}
 table.usage td:first-child,table.usage th:first-child{text-align:left}
+.storage{height:8px;border-radius:4px;background:var(--panel2);overflow:hidden;margin:6px 0}
+.storage i{display:block;height:100%;background:var(--accent)}
+.frow{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid var(--line);font-size:14px}
+.frow:last-child{border-bottom:0}
+.frow span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.frow small{color:var(--muted);white-space:nowrap}
 .actions .panel{background:none;padding:0 10px calc(env(safe-area-inset-bottom) + 10px);gap:8px}
 .actions .group{background:var(--bar);border-radius:14px;overflow:hidden}
 .actions button{display:block;width:100%;border:0;background:none;padding:15px;font-size:17px;border-bottom:1px solid var(--line);color:var(--link)}
@@ -211,9 +238,11 @@ table.usage td:first-child,table.usage th:first-child{text-align:left}
     </div>
     <footer>
       <div id="mentionBox" hidden></div>
+      <div id="pending" hidden></div>
       <div id="replyBar" hidden><div class="quote" id="replyQuote"></div><button type="button" id="replyCancel" aria-label="Antwort abbrechen">×</button></div>
       <form class="composer" id="composer">
         <button class="attach" type="button" id="attachBtn" aria-label="Datei anhängen" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+        <input type="file" id="filePicker" multiple hidden>
         <div class="field-wrap"><textarea id="input" rows="1" placeholder="Nachricht" enterkeyhint="send" aria-label="Nachricht"></textarea></div>
         <button class="send" id="sendBtn" type="submit" aria-label="Senden" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
       </form>
@@ -268,6 +297,7 @@ const state = {
   ws: null, token: load('trio.token'), authed: false, retry: 0, retryTimer: null,
   messages: [], tasks: [], settings: null, agents: {}, order: [], credentials: {}, usage: {},
   busy: false, typing: null, drafts: {}, models: {}, replyTo: null, actionFor: null, unseen: 0,
+  fileInfo: null, pending: [], deleted: new Set(), activity: {}, fileList: null,
 };
 
 function load(key) { try { return localStorage.getItem(key); } catch { return null; } }
@@ -361,7 +391,8 @@ function onMessage(m) {
     case 'session': state.token = m.token; save('trio.token', m.token); return;
     case 'init':
       state.authed = true;
-      Object.assign(state, { messages: m.messages, tasks: m.tasks, busy: m.busy, typing: m.typing, drafts: {} });
+      Object.assign(state, { messages: m.messages, tasks: m.tasks, busy: m.busy, typing: m.typing, drafts: {}, fileInfo: m.files || null });
+      $('attachBtn').hidden = !state.fileInfo;
       applySettings(m);
       showChat();
       banner('');
@@ -372,15 +403,20 @@ function onMessage(m) {
       const wasNear = nearBottom();
       state.messages.push(m.message);
       if (m.message.author in state.drafts) delete state.drafts[m.message.author];
+      delete state.activity[m.message.author];
       if (state.messages.length > 500) state.messages.splice(0, state.messages.length - 500);
       if (!wasNear && m.message.author !== 'mensch') { state.unseen++; updateNewBadge(); }
       return renderList(m.message.author === 'mensch');
     }
     case 'draft':
-      if (m.text) state.drafts[m.agent] = m.text; else delete state.drafts[m.agent];
+      if (m.text) { state.drafts[m.agent] = m.text; delete state.activity[m.agent]; } else delete state.drafts[m.agent];
+      renderHeader();
       return renderList(false);
+    case 'activity': state.activity[m.agent] = m.text; return renderHeader();
+    case 'files': state.fileList = m; return renderSettings();
+    case 'file_deleted': state.deleted.add(m.id); return renderList(false);
     case 'typing': state.typing = m.agent; renderHeader(); return renderList(false);
-    case 'busy': state.busy = m.busy; if (!m.busy) state.drafts = {}; renderHeader(); updateSend(); return renderList(false);
+    case 'busy': state.busy = m.busy; if (!m.busy) { state.drafts = {}; state.activity = {}; } renderHeader(); updateSend(); return renderList(false);
     case 'tasks': state.tasks = m.tasks; return renderTasks();
     case 'settings': applySettings(m); renderHeader(); updatePlaceholder(); if (!$('settingsSheet').hidden) renderSettings(); return;
     case 'models': state.models[m.agent] = m; return renderSettings();
@@ -389,7 +425,7 @@ function onMessage(m) {
   }
 }
 function applySettings(m) {
-  Object.assign(state, { settings: m.settings, agents: m.agents, order: m.order, credentials: m.credentials, usage: m.usage, passwordFromSecret: m.passwordFromSecret });
+  Object.assign(state, { settings: m.settings, agents: m.agents, order: m.order, credentials: m.credentials, usage: m.usage, fileUsage: m.fileUsage, passwordFromSecret: m.passwordFromSecret });
 }
 
 // ---------- Anmeldung
@@ -421,7 +457,8 @@ function renderHeader() {
   const sub = $('subtitle');
   if (state.busy && state.typing) {
     sub.className = 'typing';
-    sub.textContent = `${agentName(state.typing)} schreibt …`;
+    const doing = state.activity[state.typing];
+    sub.textContent = `${agentName(state.typing)} ${doing || 'schreibt'} …`;
     return;
   }
   sub.className = '';
@@ -461,8 +498,31 @@ function renderList(forceScroll) {
     html += bubbleHtml(m, !sameGroup(items[i - 1], m), !sameGroup(m, items[i + 1]));
   });
   list.innerHTML = html;
-  if (stick) list.scrollTop = list.scrollHeight;
+  if (stick) { list.scrollTop = list.scrollHeight; state.stick = true; }
   $('toBottom').hidden = nearBottom();
+}
+const FILE_ICONS = [
+  [/pdf/, '📕'], [/sheet|excel|csv/, '📊'], [/word|document/, '📝'], [/presentation|powerpoint/, '📽'],
+  [/zip|compressed|tar|gzip/, '🗜'], [/html/, '🌐'], [/json|javascript|typescript|x-python|x-swift|text\/x-/, '⌨'], [/^text\//, '📄'], [/^audio\//, '🎵'],
+];
+function formatBytes(n) {
+  if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(1).replace('.', ',') + ' GB';
+  if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(n >= 10 * 1024 ** 2 ? 0 : 1).replace('.', ',') + ' MB';
+  if (n >= 1024) return Math.round(n / 1024) + ' KB';
+  return n + ' B';
+}
+function fileUrl(f) { return `/files/${encodeURIComponent(f.id)}/${encodeURIComponent(f.name)}`; }
+function filesHtml(files) {
+  if (!files?.length) return '';
+  return '<div class="files">' + files.map((f) => {
+    const url = fileUrl(f);
+    if (state.deleted.has(f.id)) return `<div class="filecard gone"><span class="ficon">🗑</span><span><b>${esc(f.name)}</b><small>gelöscht</small></span></div>`;
+    if (/^image\/(png|jpe?g|gif|webp|svg\+xml|heic)$/.test(f.mime)) return `<a href="${url}" target="_blank" rel="noopener"><img class="media" src="${url}" alt="${esc(f.name)}" loading="lazy"></a>`;
+    if (/^video\//.test(f.mime)) return `<video class="media" src="${url}" controls playsinline preload="metadata"></video>`;
+    if (/^audio\//.test(f.mime)) return `<audio src="${url}" controls preload="metadata"></audio>`;
+    const icon = (FILE_ICONS.find(([re]) => re.test(f.mime)) || [null, '📎'])[1];
+    return `<a class="filecard" href="${url}" target="_blank" rel="noopener"><span class="ficon">${icon}</span><span><b>${esc(f.name)}</b><small>${formatBytes(f.size)}</small></span></a>`;
+  }).join('') + '</div>';
 }
 function bubbleHtml(m, first, last) {
   const mine = m.author === 'mensch';
@@ -476,14 +536,21 @@ function bubbleHtml(m, first, last) {
     if (m.draft) body = /<\/p>$/.test(body) ? body.replace(/<\/p>$/, '<span class="cursor"></span></p>') : body + '<span class="cursor"></span>';
     else body = /<\/p>$/.test(body) ? body.replace(/<\/p>$/, '<span class="meta-space"></span></p>') : body + '<span class="meta-space"></span>';
   }
+  if (!m.typing && !m.draft && !String(m.text || '').trim()) body = '';
   const name = !mine && first ? `<div class="name" style="color:${c.fg}">${esc(agentName(m.author))}</div>` : '';
-  const meta = m.typing || m.draft ? '' : `<span class="meta">${time(m.ts)}</span>`;
+  const meta = m.typing || m.draft ? '' : `<span class="meta${body ? '' : ' static'}">${time(m.ts)}</span>`;
+  body = filesHtml(m.files) + body;
   const avatar = mine ? '' : last ? `<div class="avatar" style="background:${c.bg};color:${c.fg}">${c.icon}</div>` : '<div class="avatar spacer"></div>';
   return `<div class="${cls}"${m.id ? ` data-id="${m.id}"` : ''}>${avatar}<div class="bubble${m.typing ? ' typing' : ''}">${name}${body}${meta}</div></div>`;
 }
 function updateNewBadge() { $('newBadge').hidden = !state.unseen; $('newBadge').textContent = state.unseen; }
+// Bilder und Videos laden nach: unten bleiben, wenn man unten war.
+['load', 'loadedmetadata'].forEach((type) => $('list').addEventListener(type, (e) => {
+  if (state.stick && /^(IMG|VIDEO)$/.test(e.target.tagName)) $('list').scrollTop = $('list').scrollHeight;
+}, true));
 $('list').addEventListener('scroll', () => {
   const near = nearBottom();
+  state.stick = near;
   $('toBottom').hidden = near;
   if (near && state.unseen) { state.unseen = 0; updateNewBadge(); }
 }, { passive: true });
@@ -545,7 +612,8 @@ const input = $('input');
 function autosize() { input.style.height = 'auto'; input.style.height = Math.min(150, input.scrollHeight) + 'px'; }
 function updateSend() {
   const btn = $('sendBtn');
-  const hasText = Boolean(input.value.trim());
+  const uploading = state.pending.some((p) => !p.id && !p.error);
+  const hasText = Boolean(input.value.trim()) || state.pending.some((p) => p.id);
   const mode = state.busy && !hasText ? 'stop' : 'send';
   if (btn.dataset.mode !== mode) {
     btn.dataset.mode = mode;
@@ -553,8 +621,81 @@ function updateSend() {
     btn.classList.toggle('stop', mode === 'stop');
     btn.setAttribute('aria-label', mode === 'stop' ? 'Stopp' : 'Senden');
   }
-  btn.disabled = mode === 'send' && !hasText;
+  btn.disabled = mode === 'send' && (!hasText || uploading);
 }
+
+// ---------- Anhänge
+$('attachBtn').onclick = () => $('filePicker').click();
+$('filePicker').onchange = () => {
+  for (const file of $('filePicker').files) addPending(file);
+  $('filePicker').value = '';
+};
+function addPending(file) {
+  const p = { key: Math.random().toString(36).slice(2), file, name: file.name || 'Datei', size: file.size, mime: file.type || 'application/octet-stream', progress: 0 };
+  if (/^image\//.test(p.mime)) p.preview = URL.createObjectURL(file);
+  if (state.fileInfo && file.size > state.fileInfo.maxBytes) p.error = `zu groß (max. ${formatBytes(state.fileInfo.maxBytes)})`;
+  state.pending.push(p);
+  renderPending();
+  if (!p.error) uploadPending(p);
+}
+async function api(path, init = {}) {
+  const res = await fetch(path, { ...init, headers: { authorization: `Bearer ${state.token}`, ...(init.headers || {}) } });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Fehler ${res.status}`);
+  return data;
+}
+function putPart(url, blob, onProgress, p) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    p.xhr = xhr;
+    xhr.open('PUT', url);
+    xhr.setRequestHeader('authorization', `Bearer ${state.token}`);
+    xhr.upload.onprogress = (e) => onProgress(e.loaded);
+    xhr.onload = () => (xhr.status < 300 ? resolve() : reject(new Error((() => { try { return JSON.parse(xhr.responseText).error; } catch { return `Fehler ${xhr.status}`; } })())));
+    xhr.onerror = () => reject(new Error('Verbindung unterbrochen'));
+    xhr.onabort = () => reject(new Error('abgebrochen'));
+    xhr.send(blob);
+  });
+}
+async function uploadPending(p) {
+  try {
+    const begin = await api('/api/files', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: p.name, mime: p.mime, size: p.size }) });
+    p.uploadId = begin.id;
+    for (let i = 0; i < begin.parts; i++) {
+      if (p.cancelled) return;
+      const blob = p.file.slice(i * begin.partBytes, (i + 1) * begin.partBytes);
+      await putPart(`/api/files/${begin.id}/parts/${i}`, blob, (loaded) => { p.progress = (i * begin.partBytes + loaded) / Math.max(1, p.size); renderPending(); }, p);
+    }
+    const meta = await api(`/api/files/${begin.id}/complete`, { method: 'POST' });
+    p.id = meta.id;
+    p.progress = 1;
+  } catch (error) {
+    if (!p.cancelled) p.error = error.message;
+  }
+  renderPending();
+}
+function removePending(key) {
+  const p = state.pending.find((x) => x.key === key);
+  if (!p) return;
+  p.cancelled = true;
+  p.xhr?.abort();
+  if (p.uploadId && !p.id) api(`/api/files/${p.uploadId}`, { method: 'DELETE' }).catch(() => {});
+  if (p.preview) URL.revokeObjectURL(p.preview);
+  state.pending = state.pending.filter((x) => x !== p);
+  renderPending();
+}
+function renderPending() {
+  const box = $('pending');
+  box.hidden = !state.pending.length;
+  box.innerHTML = state.pending.map((p) => `<div class="pend ${p.error ? 'err' : ''}" title="${esc(p.name)}">
+      ${p.preview ? `<img src="${p.preview}" alt="">` : `<span class="pbig">${(FILE_ICONS.find(([re]) => re.test(p.mime)) || [null, '📎'])[1]}</span>`}
+      <button type="button" class="px" data-remove="${p.key}" aria-label="Entfernen">×</button>
+      <span class="pname">${esc(p.error || p.name)}</span>
+      ${p.id || p.error ? '' : `<span class="pbar" style="width:${Math.round(p.progress * 100)}%"></span>`}
+    </div>`).join('');
+  updateSend();
+}
+$('pending').onclick = (e) => { const b = e.target.closest('[data-remove]'); if (b) removePending(b.dataset.remove); };
 function mentionQuery() {
   const pos = input.selectionStart ?? input.value.length;
   const m = input.value.slice(0, pos).match(/(^|\s)@([A-Za-zÄÖÜäöüß]*)$/);
@@ -603,10 +744,15 @@ input.addEventListener('keydown', (e) => {
 $('composer').onsubmit = (e) => {
   e.preventDefault();
   const text = input.value.trim();
-  if (!text) { if (state.busy) send({ type: 'stop' }); return; }
+  const ready = state.pending.filter((p) => p.id);
+  if (!text && !ready.length) { if (state.busy) send({ type: 'stop' }); return; }
+  if (state.pending.some((p) => !p.id && !p.error)) return;
   const full = state.replyTo ? `> ${agentName(state.replyTo.author)}: ${excerpt(state.replyTo.text)}\n\n${text}` : text;
-  if (send({ type: 'send', text: full })) {
+  if (send({ type: 'send', text: full, files: ready.map((p) => p.id) })) {
     input.value = '';
+    state.pending.forEach((p) => p.preview && URL.revokeObjectURL(p.preview));
+    state.pending = [];
+    renderPending();
     setReply(null); hideMentions(); autosize(); updateSend();
     native({ type: 'haptic' });
   }
@@ -671,6 +817,20 @@ function credentialBlock(name, label, hint, url, multiline) {
     <div class="hint">${url ? `<a href="${url}" target="_blank" rel="noopener">Hier bekommst du ihn</a> · ` : ''}Wird nur auf deinem Server gespeichert und nie wieder vollständig angezeigt.${c.set && c.source === 'app' ? ` <a href="#" data-cred-del="${name}">Entfernen</a>` : ''}</div>`;
 }
 
+function filesCard() {
+  const usage = state.fileList?.usage || state.fileUsage;
+  if (!usage) return '';
+  const limit = usage.storage === 'r2' ? 10 * 1024 ** 3 : 1024 ** 3;
+  const pct = Math.min(100, Math.round((usage.bytes / limit) * 100));
+  const list = state.fileList?.files;
+  return `<div class="card"><h3>Dateien <small>${usage.count} · ${formatBytes(usage.bytes)} von ${usage.storage === 'r2' ? '10 GB (R2 gratis)' : 'ca. 1 GB'}</small></h3>
+    <div class="storage"><i style="width:${pct}%"></i></div>
+    ${list ? (list.length ? list.map((f) => `<div class="frow"><span>${esc(f.name)}</span><small>${formatBytes(f.size)}</small><button class="x" data-file-del="${esc(f.id)}" aria-label="Datei löschen">×</button></div>`).join('') : '<div class="hint">Noch keine Dateien.</div>')
+      : '<button class="secondary" id="loadFiles" style="margin-top:6px">Dateien anzeigen</button>'}
+    <div class="hint">Pro Datei bis ${formatBytes(state.fileInfo?.maxBytes || 50 * 1024 ** 2)}. Gelöschte Dateien verschwinden auch aus dem Chat.</div>
+  </div>`;
+}
+
 function renderSettings() {
   const s = state.settings;
   if (!s) return;
@@ -725,6 +885,7 @@ function renderSettings() {
       <label class="lbl">Höchstlänge einer Antwort (Tokens)</label><input class="field" type="number" min="256" max="32000" step="256" data-key="maxTokens" data-number value="${s.maxTokens}">
       <div class="hint">Das Limit schützt vor endlosen Diskussionen und hohen Kosten. Während die KIs schreiben, wird der Senden-Knopf zum Stopp-Knopf.</div>
     </div>
+    ${filesCard()}
     <div class="card"><h3>Verbrauch <small>Tokens rein / raus</small></h3>
       <table class="usage"><tr><th></th><th>Heute</th><th>30 Tage</th></tr>${usageRows}</table>
       <div class="hint">Die genauen Kosten siehst du in den Konsolen der Anbieter. Dort kannst du auch ein Monatslimit setzen.</div>
@@ -765,6 +926,9 @@ $('settingsBody').addEventListener('click', (e) => {
   if (del) { e.preventDefault(); if (confirm('Zugangsdaten entfernen?')) send({ type: 'credential_delete', name: del.dataset.credDel }); return; }
   const models = e.target.closest('[data-models]');
   if (models) { models.textContent = 'Lade …'; send({ type: 'models', agent: models.dataset.models }); return; }
+  if (e.target.id === 'loadFiles') { e.target.textContent = 'Lade …'; send({ type: 'files_list' }); return; }
+  const fdel = e.target.closest('[data-file-del]');
+  if (fdel) { if (confirm('Datei endgültig löschen?')) send({ type: 'file_delete', id: fdel.dataset.fileDel }); return; }
   if (e.target.id === 'clearChat' && confirm('Den ganzen Verlauf löschen? Aufgaben bleiben erhalten.')) send({ type: 'clear_chat' });
   if (e.target.id === 'logout') { send({ type: 'logout', token: state.token }); state.token = null; save('trio.token', null); }
 });

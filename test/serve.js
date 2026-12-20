@@ -26,6 +26,7 @@ Bun.serve({
   fetch(req, server) {
     const url = new URL(req.url);
     if (url.pathname === '/ws') return server.upgrade(req) ? undefined : new Response('kein WS', { status: 400 });
+    if (url.pathname.startsWith('/api/files') || url.pathname.startsWith('/files/')) return room.fetch(req);
     if (url.pathname === '/') return new Response(UI_HTML, { headers: { 'content-type': 'text/html; charset=utf-8' } });
     const icon = url.pathname.match(/^\/icon-(\d+)\.png$/);
     if (icon && iconPng(Number(icon[1]))) return new Response(iconPng(Number(icon[1])), { headers: { 'content-type': 'image/png' } });

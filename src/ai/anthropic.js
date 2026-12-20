@@ -14,6 +14,8 @@ const API_VERSION = '2023-06-01';
 const DEFAULT_FEATURES = { webSearch: true, codeExecution: true, skills: ['docx', 'xlsx', 'pptx', 'pdf'] };
 const MAX_PAUSES = 6;
 const MAX_INLINE_BYTES = 4_500_000;
+/** Ab dieser Größe wird gestreamt hochgeladen, damit die Datei nicht ganz im Arbeitsspeicher liegt. */
+const STREAM_UPLOAD_BYTES = 8 * 1024 * 1024;
 
 const ACTIVITY = {
   web_search: 'sucht im Web',
@@ -218,6 +220,47 @@ export class AnthropicClient extends AIClient {
     return JSON.parse(text).id;
   }
 
+  /**
+   * Lädt eine große Datei gestreamt hoch (multipart/form-data von Hand gebaut).
+   * Braucht FixedLengthStream (Cloudflare Workers); sonst normaler Upload.
+   */
+  async uploadFileStream(source, size, filename, mimeType) {
+    if (source instanceof Uint8Array || typeof FixedLengthStream === 'undefined') {
+      const bytes = source instanceof Uint8Array ? source : new Uint8Array(await new Response(source).arrayBuffer());
+      return this.uploadFile(bytes, filename, mimeType);
+    }
+    const { base, headers } = await this.#auth();
+    const boundary = `trio-${crypto.randomUUID()}`;
+    const enc = new TextEncoder();
+    const head = enc.encode(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${String(filename).replace(/["\r\n]/g, '_')}"\r\nContent-Type: ${mimeType || 'application/octet-stream'}\r\n\r\n`);
+    const tail = enc.encode(`\r\n--${boundary}--\r\n`);
+    // eslint-disable-next-line no-undef
+    const { readable, writable } = new FixedLengthStream(head.length + size + tail.length);
+    const pump = (async () => {
+      const writer = writable.getWriter();
+      await writer.write(head);
+      const reader = source.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        await writer.write(value);
+      }
+      await writer.write(tail);
+      await writer.close();
+    })().catch((error) => error);
+    const response = await this.fetchImpl(`${base}/files`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': `multipart/form-data; boundary=${boundary}` },
+      body: readable,
+      signal: AbortSignal.timeout(600_000),
+    });
+    const text = await response.text();
+    const pumped = await pump;
+    if (!response.ok) throw new ApiError(this.provider, response.status, text);
+    if (pumped instanceof Error) throw pumped;
+    return JSON.parse(text).id;
+  }
+
   /** Neutrales Format → Anthropic (inkl. Dateien). */
   async toMessages(messages) {
     const out = [];
@@ -257,7 +300,9 @@ export class AnthropicClient extends AIClient {
         } else if (this.features.codeExecution) {
           let fileId = await f.refs?.get('anthropic');
           if (!fileId) {
-            fileId = await this.uploadFile(await f.bytes(), f.name, f.mimeType);
+            fileId = f.size > STREAM_UPLOAD_BYTES && f.stream
+              ? await this.uploadFileStream(await f.stream(), f.size, f.name, f.mimeType)
+              : await this.uploadFile(await f.bytes(), f.name, f.mimeType);
             await f.refs?.set('anthropic', fileId);
           }
           blocks.push({ type: 'container_upload', file_id: fileId });

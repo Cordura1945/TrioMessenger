@@ -15,6 +15,9 @@ const ACTIVITY = {
   file_search_call: 'durchsucht Dateien',
 };
 
+/** Dateien werden als Base64 mitgeschickt – größere würden den Arbeitsspeicher sprengen. */
+const MAX_INLINE_BYTES = 20 * 1024 * 1024;
+
 const LABELS = {
   web_search: 'im Web suchen',
   x_search: 'Beiträge auf X durchsuchen',
@@ -178,7 +181,9 @@ export class OpenAIResponsesClient extends AIClient {
     const parts = [];
     for (const f of files) {
       try {
-        if (isImage(f.mimeType)) {
+        if (f.size > MAX_INLINE_BYTES) {
+          parts.push({ type: 'input_text', text: `(Datei ${f.name} ist zu groß für die direkte Übergabe – bis 20 MB.)` });
+        } else if (isImage(f.mimeType)) {
           parts.push({ type: 'input_image', image_url: `data:${f.mimeType};base64,${toBase64(await f.bytes())}` });
         } else if (this.inputFiles) {
           parts.push({ type: 'input_file', filename: f.name, file_data: `data:${f.mimeType || 'application/octet-stream'};base64,${toBase64(await f.bytes())}` });
