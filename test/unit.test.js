@@ -216,3 +216,24 @@ describe('Erwähnungen', () => {
     expect(findMentions('@alle los')).toEqual(['chatgpt', 'grok', 'claude']);
   });
 });
+
+describe('Grok: Werkzeug-Runde', () => {
+  test('nach einem Werkzeug kein instructions zusammen mit previous_response_id (xAI lehnt das ab)', async () => {
+    const fetchImpl = mockFetch({
+      xai: [
+        () => responsesStream({ text: 'Ich schaue nach.', tools: [{ id: 'call_g', name: 'repo_files', args: {} }], id: 'resp_g1' }),
+        () => responsesStream({ text: '79 Dateien.' }),
+      ],
+    });
+    const registry = createDefaultRegistry();
+    const { client } = registry.create({ provider: 'xai', authType: 'apiKey', model: 'grok-4.7', credentials: memoryStore({}, { xai: 'xai-k' }), fetchImpl });
+    const first = await collect(client.streamMessage({ system: 'sys', messages: [{ role: 'user', content: 'repo?' }], tools: [{ name: 'repo_files', description: 'd', schema: { type: 'object', properties: {} } }] }));
+    expect(fetchImpl.calls[0].body.instructions).toBe('sys');
+    await collect(client.streamMessage({
+      system: 'sys',
+      messages: [{ role: 'user', content: 'repo?' }, { role: 'assistant', content: first.text, toolCalls: first.toolCalls, raw: first.raw }, { role: 'tool', toolCallId: 'call_g', name: 'repo_files', content: '79 Dateien' }],
+    }));
+    expect(fetchImpl.calls[1].body.previous_response_id).toBe('resp_g1');
+    expect(fetchImpl.calls[1].body.instructions).toBeUndefined();
+  });
+});

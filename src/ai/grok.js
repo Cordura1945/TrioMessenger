@@ -18,7 +18,7 @@ export function registerGrok(registry) {
   registry.register('xai', 'apiKey', {
     createAuth: ({ credentials }) => new ApiKeyAuthProvider({ credentials, name: 'xai' }),
     createClient: ({ model, auth, fetchImpl }) =>
-      new OpenAIResponsesClient({ provider: 'Grok', baseUrl: GROK_API_URL, model, auth, fetchImpl, builtinTools: GROK_TOOLS, inputFiles: false }),
+      new OpenAIResponsesClient({ provider: 'Grok', baseUrl: GROK_API_URL, model, auth, fetchImpl, builtinTools: GROK_TOOLS, inputFiles: false, instructionsWithPrevious: false }),
   });
 
   registry.register('xai', 'session', {
@@ -33,7 +33,7 @@ export function registerGrok(registry) {
  */
 export class GrokSessionClient extends OpenAIResponsesClient {
   constructor({ model, auth, fetchImpl }) {
-    super({ provider: 'Grok', baseUrl: GROK_API_URL, model, auth, fetchImpl, builtinTools: GROK_TOOLS, inputFiles: false });
+    super({ provider: 'Grok', baseUrl: GROK_API_URL, model, auth, fetchImpl, builtinTools: GROK_TOOLS, inputFiles: false, instructionsWithPrevious: false });
   }
 
   async *streamMessage(req) {
