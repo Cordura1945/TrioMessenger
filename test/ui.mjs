@@ -62,6 +62,22 @@ await idle();
 await page.waitForTimeout(300);
 await page.screenshot({ path: `${out}/9_nach_antwort.png` });
 
+// Anhänge: Bild und Textdatei hochladen und an Claude schicken
+const { readFileSync } = await import('node:fs');
+await page.setInputFiles('#filePicker', [
+  { name: 'eule.png', mimeType: 'image/png', buffer: readFileSync(new URL('../src/assets/icon-512.png', import.meta.url)) },
+  { name: 'notizen.txt', mimeType: 'text/plain', buffer: Buffer.from('Mond, Sterne, Laterne') },
+]);
+await page.waitForFunction(() => document.querySelectorAll('#pending .pend').length === 2 && !document.querySelector('#pending .pbar'), null, { timeout: 15000 });
+await page.click('#input');
+await page.keyboard.type('@Claude schau dir die Eule an');
+await page.screenshot({ path: `${out}/9b_anhang_bereit.png` });
+await page.keyboard.press('Enter');
+await page.waitForTimeout(600);
+await idle();
+await page.waitForTimeout(500);
+await page.screenshot({ path: `${out}/9c_anhang_gesendet.png` });
+
 await page.emulateMedia({ colorScheme: 'light' });
 await page.waitForTimeout(200);
 await page.screenshot({ path: `${out}/10_hell.png` });
@@ -75,6 +91,8 @@ await page.click('#tasksSheet [data-close]');
 const info = await page.evaluate(() => ({
   ai: [...document.querySelectorAll('.row.ai .name')].map((e) => e.textContent),
   quotes: document.querySelectorAll('.bubble .quote').length,
+  images: document.querySelectorAll('.bubble img.media').length,
+  cards: [...document.querySelectorAll('.bubble .filecard b')].map((b) => b.textContent),
   events: [...document.querySelectorAll('.event')].map((e) => e.textContent),
   subtitle: document.getElementById('subtitle').textContent,
 }));

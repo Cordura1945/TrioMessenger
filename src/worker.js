@@ -22,7 +22,9 @@ function securityHeaders(host) {
       "script-src 'unsafe-inline'",
       "style-src 'unsafe-inline'",
       `connect-src 'self' wss://${host}`,
-      "img-src 'self' data:",
+      "img-src 'self' data: blob:",
+      "media-src 'self' blob:",
+      "frame-src 'self'",
       "base-uri 'none'",
       "form-action 'none'",
       "frame-ancestors 'none'",
@@ -46,7 +48,15 @@ export default {
       return room.fetch(request);
     }
 
+    if (url.pathname.startsWith('/api/files')) {
+      const origin = request.headers.get('origin');
+      if (origin && new URL(origin).host !== url.host) return new Response('Nicht erlaubt', { status: 403 });
+      return env.ROOM.get(env.ROOM.idFromName('main')).fetch(request);
+    }
+
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Nicht erlaubt', { status: 405 });
+
+    if (url.pathname.startsWith('/files/')) return env.ROOM.get(env.ROOM.idFromName('main')).fetch(request);
 
     switch (url.pathname) {
       case '/':
