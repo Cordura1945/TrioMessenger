@@ -1,4 +1,5 @@
 name = "trio-chat"
+account_id = "13e080e3e6d05922bb2e61d091784c19"
 main = "dist/worker.js"
 compatibility_date = "2026-12-01"
 workers_dev = true

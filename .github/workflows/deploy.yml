@@ -1,0 +1,53 @@
+name: Trio testen und veröffentlichen
+
+# Jeder Push auf main: Tests laufen, danach wird der Worker auf Cloudflare veröffentlicht.
+# Benötigtes Repo-Secret: CLOUDFLARE_API_TOKEN (nur Recht "Workers Scripts: Edit").
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: node build.mjs
+      - run: bun test
+
+  deploy:
+    name: Auf Cloudflare veröffentlichen
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Secret prüfen
+        id: secret
+        env:
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::warning::Repo-Secret CLOUDFLARE_API_TOKEN fehlt – nichts veröffentlicht."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      - run: node build.mjs
+        if: steps.secret.outputs.ok == 'true'
+      - uses: cloudflare/wrangler-action@v3
+        if: steps.secret.outputs.ok == 'true'
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          command: deploy
+      - name: Live prüfen
+        if: steps.secret.outputs.ok == 'true'
+        run: curl -fsS https://trio-chat.iphone5-florian.workers.dev/health
