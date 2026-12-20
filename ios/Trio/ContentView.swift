@@ -30,7 +30,6 @@ struct ContentView: View {
                 EmptyView()
             }
         }
-        .preferredColorScheme(.dark)
         .sheet(isPresented: $showServerSheet) {
             ServerSheet(current: serverURL) { url in
                 AppConfig.serverURL = url
@@ -56,22 +55,11 @@ struct ContentView: View {
 
 struct TrioLogo: View {
     var body: some View {
-        GeometryReader { geometry in
-            let s = min(geometry.size.width, geometry.size.height) / 180
-            ZStack {
-                circle(x: 68, y: 68, color: Color(red: 239.0 / 255, green: 154.0 / 255, blue: 116.0 / 255), opacity: 1, scale: s)
-                circle(x: 114, y: 68, color: Color(red: 167.0 / 255, green: 176.0 / 255, blue: 255.0 / 255), opacity: 0.9, scale: s)
-                circle(x: 91, y: 110, color: Color(red: 95.0 / 255, green: 212.0 / 255, blue: 176.0 / 255), opacity: 0.9, scale: s)
-            }
-        }
-        .aspectRatio(1, contentMode: .fit)
-    }
-
-    private func circle(x: CGFloat, y: CGFloat, color: Color, opacity: Double, scale: CGFloat) -> some View {
-        Circle()
-            .fill(color.opacity(opacity))
-            .frame(width: 76 * scale, height: 76 * scale)
-            .position(x: x * scale, y: y * scale)
+        Image("Logo")
+            .resizable()
+            .aspectRatio(1, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
     }
 }
 
@@ -110,7 +98,7 @@ struct FailureView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.trioAccent)
-            .foregroundStyle(Color.trioBackground)
+            .foregroundStyle(Color(uiColor: .systemBackground))
             .padding(.top, 8)
             Button("Server-Adresse ändern", action: changeServer)
                 .font(.footnote)
