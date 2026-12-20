@@ -1,0 +1,6 @@
+node_modules/
+dist/
+deploy/
+src/ui.generated.js
+.dev.vars
+.wrangler/

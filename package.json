@@ -1,0 +1,11 @@
+{
+  "name": "trio-messenger",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "bun test",
+    "dev": "node build.mjs && bun test/serve.js 8787",
+    "deploy": "node build.mjs && wrangler deploy"
+  }
+}

@@ -1,0 +1,101 @@
+// Systemanweisung und Chatverlauf für ein KI-Mitglied.
+import { AGENTS } from './agents.js';
+
+const TIME_FORMAT = new Intl.DateTimeFormat('de-DE', {
+  timeZone: 'Europe/Berlin',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
+export const PASS_TOKEN = '[PASS]';
+
+/**
+ * @param {object} o
+ * @param {string} o.agentId
+ * @param {object} o.settings   aktuelle Einstellungen (userName, project, agents, githubRepo)
+ * @param {Array}  o.tasks      offene Aufgaben
+ * @param {string[]} o.activeAgents  IDs der Mitglieder, die gerade antworten können
+ * @param {boolean} o.hasGithub
+ */
+export function buildSystemPrompt({ agentId, settings, tasks, activeAgents, hasGithub }) {
+  const me = AGENTS[agentId];
+  const human = settings.userName || 'Projektleitung';
+  const others = activeAgents.filter((id) => id !== agentId).map((id) => AGENTS[id]);
+
+  const members = [
+    `- ${human} (Mensch, Projektleitung – trifft die Entscheidungen)`,
+    ...activeAgents.map((id) => {
+      const a = AGENTS[id];
+      const role = settings.agents?.[id]?.role || a.role;
+      return `- ${a.name}${id === agentId ? ' (du)' : ''}: ${role}`;
+    }),
+  ].join('\n');
+
+  const handoff = others.length
+    ? `Willst du, dass jemand anderes jetzt antwortet oder etwas übernimmt, schreib @Name in deine Nachricht (${others.map((a) => '@' + a.name).join(', ')}). Schreib @Name nur dann – nicht, wenn du jemanden bloß erwähnst.`
+    : 'Gerade ist kein anderes KI-Mitglied aktiv.';
+
+  const taskLines = tasks.length
+    ? tasks.map((t) => `#${t.id} [${t.status}] → ${assigneeName(t.assignee, human)}: ${t.title}${t.notes ? ` (${t.notes})` : ''}`).join('\n')
+    : '(keine offenen Aufgaben)';
+
+  const github = hasGithub
+    ? `\nRepository: ${settings.githubRepo}. Du kannst es mit den repo_-Werkzeugen lesen und Änderungen als Pull Request vorschlagen. Auf den Hauptbranch schreibst du nie direkt; ${human} prüft und merged.`
+    : '';
+
+  return `Du bist ${me.name} in "Trio", einem Gruppenchat, in dem Menschen und KIs gemeinsam an einem Projekt arbeiten.
+
+Mitglieder:
+${members}
+
+Projekt:
+${settings.project || '(noch keine Beschreibung)'}${github}
+
+Spielregeln:
+- Schreib wie in einem Messenger: kurz, konkret, auf Deutsch. Code nur in \`\`\`-Blöcken und nur, wenn er gebraucht wird.
+- Bring deine Stärken ein und bewerte Vorschläge der anderen ehrlich. Wiederhole nicht, was schon gesagt wurde.
+- ${handoff}
+- Aufgaben verteilst du mit task_create (an dich, an andere Mitglieder oder an "mensch"); den Stand änderst du mit task_update.
+- Braucht es eine Entscheidung von ${human} oder seid ihr fertig, sag das und erwähne niemanden mit @.
+- Kein endloses Hin und Her. Hast du nichts Neues beizutragen, antworte nur mit ${PASS_TOKEN}.
+
+Aufgaben-Board:
+${taskLines}`;
+}
+
+function assigneeName(id, human) {
+  if (id === 'mensch') return human;
+  return AGENTS[id]?.name || id;
+}
+
+/**
+ * Fasst den Chatverlauf als eine Nachricht zusammen. So funktioniert er bei allen Anbietern gleich.
+ * @param {Array} history  [{ author, text, kind, ts }]
+ */
+export function buildTranscript({ agentId, history, settings, maxChars = 24_000 }) {
+  const human = settings.userName || 'Projektleitung';
+  const lines = [];
+  let size = 0;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const m = history[i];
+    const who = m.kind === 'event' ? 'Hinweis' : m.author === 'mensch' ? human : AGENTS[m.author]?.name || m.author;
+    const line = `[${TIME_FORMAT.format(new Date(m.ts))}] ${who}: ${m.text}`;
+    if (size + line.length > maxChars && lines.length) {
+      lines.push('[… ältere Nachrichten ausgelassen …]');
+      break;
+    }
+    lines.push(line);
+    size += line.length;
+  }
+  lines.reverse();
+  const me = AGENTS[agentId].name;
+  return `Gruppenchat bisher (älteste zuerst):\n\n${lines.join('\n')}\n\nDu bist jetzt dran, ${me}. Schreib deine nächste Nachricht für den Chat (ohne Namen oder Uhrzeit davor).`;
+}
+
+/** Entfernt Präfixe wie "[12:03] Claude:", die Modelle manchmal nachahmen. */
+export function cleanReply(text, agentId) {
+  const name = AGENTS[agentId].name;
+  return String(text || '')
+    .replace(new RegExp(`^\\s*(\\[\\d{1,2}:\\d{2}\\]\\s*)?${name}\\s*:\\s*`, 'i'), '')
+    .trim();
+}
