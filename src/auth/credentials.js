@@ -8,6 +8,7 @@
 //   anthropic, openai, xai, github   – API-Keys / Token
 //   xai:session                      – Grok-Abo (Tokens aus der Gerätecode-Anmeldung) als JSON
 //   openai:chatgpt                   – ChatGPT-Abo (Tokens aus „Sign in with ChatGPT“) als JSON
+//   venice                           – ein Venice-API-Key für alle drei (anonymisierter Proxy)
 //
 // Werte verlassen den Server nie im Klartext; nach außen gibt es nur `describe()`.
 
@@ -18,6 +19,7 @@ export const ENV_NAMES = {
   github: 'GITHUB_TOKEN',
   'xai:session': 'GROK_AUTH_JSON',
   'openai:chatgpt': 'CHATGPT_AUTH_JSON',
+  venice: 'VENICE_API_KEY',
 };
 
 export const CREDENTIAL_NAMES = Object.keys(ENV_NAMES);
