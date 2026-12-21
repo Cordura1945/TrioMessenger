@@ -1,0 +1,74 @@
+name: App-Labor
+
+# Startet eine selbst gebaute IPA im iPhone-Simulator und lässt sie von den KIs in Trio bedienen (siehe README).
+# Trio startet den Lauf. Andere Repos rufen diese Datei mit `uses:` auf.
+# Das Protokoll ist öffentlich: Es enthält keine Bilder, Texte oder Zugänge.
+on:
+  workflow_dispatch:
+    inputs:
+      auftrag: { description: Nummer des Auftrags in Trio, required: true, type: string }
+      server: { description: Adresse von Trio, required: true, type: string }
+  workflow_call:
+    inputs:
+      auftrag: { required: true, type: string }
+      server: { required: true, type: string }
+  push:
+    branches: [dev, 'claude/**']
+    paths: ['labor/**', '.github/workflows/app-labor.yml']
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  labor:
+    name: App im Simulator
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      LABOR_FAHRER: ${{ github.workspace }}/labor/bau
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Cordura1945/TrioMessenger
+          ref: ${{ github.repository == 'Cordura1945/TrioMessenger' && github.sha || 'main' }}
+          sparse-checkout: labor
+
+      - name: Xcode-Version
+        id: xcode
+        run: echo "stand=$(xcodebuild -version | tr '\n' ' ' | tr -c 'A-Za-z0-9.' '-')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        id: fertig
+        with:
+          path: labor/bau/Build/Products
+          key: fahrer-${{ steps.xcode.outputs.stand }}-${{ hashFiles('labor/project.yml', 'labor/**/*.swift') }}
+
+      - name: Fahrer bauen
+        if: steps.fertig.outputs.cache-hit != 'true'
+        working-directory: labor
+        run: |
+          brew install xcodegen > /dev/null
+          xcodegen generate
+          xcodebuild build-for-testing -project Labor.xcodeproj -scheme Labor -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath bau ARCHS=arm64 CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- > bau.log 2>&1 || { grep -E 'error:' bau.log | sort -u | head -20; exit 1; }
+
+      - name: Selbsttest
+        if: github.event_name == 'push'
+        working-directory: labor
+        run: python3 selbsttest.py https://github.com/Cordura1945/TrioMessenger/releases/download/app-latest/Trio.ipa
+
+      - name: Bilder des Selbsttests
+        if: always() && github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: selbsttest
+          path: ${{ runner.temp }}/selbsttest
+
+      - name: App bedienen
+        if: github.event_name != 'push'
+        working-directory: labor
+        env:
+          LABOR_AUFTRAG: ${{ inputs.auftrag }}
+          LABOR_SERVER: ${{ inputs.server }}
+        run: python3 labor.py

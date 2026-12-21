@@ -5,3 +5,9 @@ src/ui.generated.js
 src/assets.generated.js
 .dev.vars
 .wrangler/
+
+# App-Labor
+labor/bau/
+labor/*.xcodeproj/
+labor/bau.log
+__pycache__/
