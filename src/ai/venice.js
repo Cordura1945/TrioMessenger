@@ -6,15 +6,13 @@
 // Modelle ohne eingebautes Function Calling bekommen die Trio-Werkzeuge über eine Anleitung im
 // Prompt („angelernt“): Sie schreiben <werkzeug name="…">{json}</werkzeug>, Trio führt aus.
 import { ApiKeyAuthProvider } from '../auth/providers.js';
-import { fromBase64, isImage, splitContent, toBase64 } from './client.js';
+import { fromBase64, isImage, isTextFile, splitContent, toBase64 } from './client.js';
 import { requestJson } from './http.js';
 import { OpenAICompatibleClient } from './openai-compatible.js';
 
 export const VENICE_API_URL = 'https://api.venice.ai/api/v1';
 const NAMES = { anthropic: 'Claude', openai: 'ChatGPT', xai: 'Grok' };
 
-const TEXT_FILE = /^(text\/|application\/(json|xml|javascript|x-yaml|yaml|x-sh|sql))/;
-const TEXT_EXT = /\.(txt|md|markdown|csv|tsv|json|ya?ml|xml|html?|css|js|mjs|ts|tsx|jsx|swift|kt|py|rb|go|rs|java|c|h|cpp|sh|sql|toml|ini|log)$/i;
 const MAX_TEXT_FILE = 200_000;
 const MAX_IMAGE = 15_000_000;
 const TOOL_BLOCK = /<werkzeug\s+name="([^"]+)"\s*>([\s\S]*?)<\/werkzeug>/g;
@@ -85,7 +83,7 @@ export class VeniceClient extends OpenAICompatibleClient {
       try {
         if (isImage(f.mimeType) && this.vision && f.size <= MAX_IMAGE) {
           parts.push({ type: 'image_url', image_url: { url: `data:${f.mimeType};base64,${toBase64(await f.bytes())}` } });
-        } else if ((TEXT_FILE.test(f.mimeType || '') || TEXT_EXT.test(f.name || '')) && f.size <= MAX_TEXT_FILE) {
+        } else if (isTextFile(f.name, f.mimeType) && f.size <= MAX_TEXT_FILE) {
           parts.push({ type: 'text', text: `--- Datei ${f.name} ---\n${new TextDecoder().decode(await f.bytes())}\n--- Ende ${f.name} ---` });
         } else {
           parts.push({ type: 'text', text: `(Datei ${f.name} kann ich mit diesem Modell nicht öffnen.)` });
