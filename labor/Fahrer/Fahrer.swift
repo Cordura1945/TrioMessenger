@@ -10,7 +10,7 @@ final class Fahrer: XCTestCase {
     private lazy var app = XCUIApplication(bundleIdentifier: env["LABOR_APP"] ?? "")
     private let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
-    /// Home-Taste gedrückt: Dann ist eine App, die nicht antwortet, im Hintergrund und hängt nicht.
+    /// Home-Taste gedrückt. XCTest meldet die App danach noch eine Weile als vorne und liefert ihre alte Ansicht.
     private var verlassen = false
 
     func testFahren() {
@@ -68,6 +68,8 @@ final class Fahrer: XCTestCase {
         case "start":
             XCUIDevice.shared.press(.home)
             verlassen = true
+            let schluss = Date(timeIntervalSinceNow: 4)
+            while app.state == .runningForeground, Date() < schluss { pause(0.2) }
         case "zurueck":
             app.activate()
             verlassen = false
@@ -80,6 +82,8 @@ final class Fahrer: XCTestCase {
         default: break
         }
         pause(min(max(danach, 0.2), 30))
+        // Vom Home-Bildschirm aus über das Symbol wieder geöffnet?
+        if verlassen, aktion == "tippen", app.wait(for: .runningForeground, timeout: 2) { verlassen = false }
         return nil
     }
 
@@ -99,7 +103,7 @@ final class Fahrer: XCTestCase {
     }
 
     private func ansicht(nr: Int) -> [String: Any] {
-        var laeuft = app.state == .runningForeground
+        var laeuft = app.state == .runningForeground && !verlassen
         let schirm = XCUIScreen.main.screenshot().image
         var out: [String: Any] = [
             "nr": nr,
@@ -116,12 +120,10 @@ final class Fahrer: XCTestCase {
         } else if laeuft {
             let baum = try? app.snapshot()
             if let baum { sammeln(baum, in: flaeche, nach: &liste) }
-            if !liste.isEmpty {
-                verlassen = false
-            } else {
+            if liste.isEmpty {
                 // XCTest merkt oft erst jetzt, dass die App weg ist. Ist sie noch vorne, antwortet sie nicht mehr.
                 pause(0.5)
-                laeuft = app.state == .runningForeground && !verlassen
+                laeuft = app.state == .runningForeground
                 if laeuft, baum == nil { out["haengt"] = true }
             }
         }

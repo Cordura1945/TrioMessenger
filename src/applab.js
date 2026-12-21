@@ -11,7 +11,7 @@ export const LAB = {
   workflow: 'app-labor.yml',
   home: 'Cordura1945/TrioMessenger',
   /** Bis zum ersten Bild: Mac holen, Simulator starten. */
-  startMs: 14 * 60_000,
+  startMs: 18 * 60_000,
   /** Ohne neuen Befehl endet der Lauf, damit der Mac nicht umsonst läuft. */
   idleMs: 6 * 60_000,
   maxMs: 30 * 60_000,
