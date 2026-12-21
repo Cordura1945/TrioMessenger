@@ -15,7 +15,8 @@ describe('Mehrere Chats', () => {
   test('Start: ein Chat „Trio“ mit allen Mitgliedern', async () => {
     const t = await room({});
     const init = t.ws.of('init')[0];
-    expect(init.chats).toEqual([{ id: 1, name: 'Trio', members: ['chatgpt', 'grok', 'venice', 'venice2', 'venice3', 'venice4', 'claude'], created: expect.any(Number), icon: '🦉' }]);
+    expect(init.chats).toEqual([{ id: 1, name: 'Trio', members: ['chatgpt', 'grok', 'venice', 'venice2', 'venice3', 'venice4', 'claude'], created: expect.any(Number), icon: '🦉', projectId: null }]);
+    expect(init.projects).toEqual([]);
     expect(init.chatId).toBe(1);
   });
 

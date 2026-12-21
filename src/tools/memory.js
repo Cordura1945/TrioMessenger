@@ -6,10 +6,10 @@ export function memoryTools() {
     {
       name: 'memory_add',
       description:
-        'Merkt sich dauerhaft einen Satz für alle KIs und alle Chats. Nur was länger gilt: Entscheidungen, Vorlieben der Projektleitung, Stolperfallen mit Lösung. Keine Zugangsdaten, keine Zwischenstände, nichts, was schon im Gedächtnis steht.',
-      schema: { type: 'object', properties: { text: { type: 'string', description: 'ein klarer, für sich verständlicher Satz' } }, required: ['text'] },
+        'Merkt sich dauerhaft einen Satz für alle KIs. Nur was länger gilt: Vorlieben der Projektleitung (scope „person“, gilt in allen Chats) oder Entscheidungen und Stolperfallen eines Projekts (scope „projekt“, nur dort sichtbar). Keine Zugangsdaten, keine Zwischenstände, nichts Doppeltes.',
+      schema: { type: 'object', properties: { text: { type: 'string', description: 'ein klarer, für sich verständlicher Satz' }, scope: { type: 'string', enum: ['person', 'projekt'] } }, required: ['text', 'scope'] },
       run(args, ctx) {
-        const entry = ctx.memory.add(String(args.text || '').trim(), ctx.agentId);
+        const entry = ctx.memory.add(String(args.text || '').trim(), args.scope);
         ctx.note(`🧠 ${ctx.agentName} hat sich gemerkt: ${entry.text}`);
         return `Gemerkt als M${entry.id}.`;
       },
