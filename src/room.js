@@ -42,8 +42,8 @@ const APPROVAL_CHOICES = { providerRequests: ['never', 'turn', 'always'], tasks:
 export const DEFAULT_SETTINGS = {
   userName: '',
   project:
-    'LUMI – eine iOS-App für Kinder von 2 bis 7 Jahren mit der Eule Lumi: Live-Gespräche, Gute-Nacht-Geschichten und ein Elternbereich. Kindgerecht, ruhig und datensparsam. Gebaut wird ohne Mac über GitHub Actions.',
-  githubRepo: 'Cordura1945/lumi-ios',
+    'Gruppenchat, in dem ein Mensch (Projektleitung) mit Claude, ChatGPT und Grok zusammenarbeitet. Läuft als Cloudflare Worker. Aktuell: Optik der Oberfläche und fehlende Werkzeuge.',
+  githubRepo: 'Cordura1945/TrioMessenger',
   responders: 'alle',
   maxTurns: 6,
   maxTokens: 4096,
