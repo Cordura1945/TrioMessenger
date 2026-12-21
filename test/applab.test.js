@@ -38,7 +38,7 @@ function github({ workflow = true, releases = [], artifacts = [] } = {}) {
 
 /** Raum mit GitHub-Projekt; ipa: hängt eine an. mac(screen) meldet sich an, sobald ein Lauf startet. */
 async function setup(steps = [], { hub = github(), ipa = true, settings, screen = () => LOGIN, claims = {} } = {}) {
-  const t = await team((name, body, n) => (name === 'Claude' && steps[n - 1]?.()) || say('[PASS]'), { github: hub.fetch, settings: { autonomy: false, ...settings }, others: { 'token.actions.githubusercontent.com': () => oidc.jwks() } });
+  const t = await team((name, body, n) => (name === 'Claude' && steps[n - 1]?.()) || say('[PASS]'), { github: hub.fetch, settings: { autonomy: false, ...settings } });
   t.room.setKey('origin', ORIGIN);
   if (ipa) t.room.addMessage('mensch', '', 'chat', [await t.room.files.save({ name: 'Sterne.ipa', mime: '', bytes: new Uint8Array([80, 75]), createdBy: 'mensch' })], 1);
   const mac = new FakeMac(t.room, ORIGIN);
@@ -125,6 +125,19 @@ describe('Eine KI testet eine App', () => {
     expect(results(t)[0]).toContain('verschlüsselt');
     expect(t.room.listLabs()).toEqual([]);
     expect((await t.mac.post('schritt', {})).status).toBe(410);
+  });
+
+  test('meldet sich kein Mac, endet das Warten mit einer klaren Auskunft', async () => {
+    const { startMs } = LAB;
+    LAB.startMs = 60;
+    try {
+      const t = await setup([() => call('app_start'), () => say('ok')], { claims: { repository: 'x/y' } });
+      await t.ask('los');
+      expect(results(t)[0]).toContain('nicht rechtzeitig gemeldet');
+      expect(t.room.listLabs()).toEqual([]);
+    } finally {
+      LAB.startMs = startMs;
+    }
   });
 
   test('ohne GitHub keine Werkzeuge, ohne Repository eine klare Auskunft', async () => {

@@ -30,11 +30,13 @@ const server = Bun.serve({
 });
 
 const github = ({ url, body }) => {
+  if (url.startsWith('https://token.actions.githubusercontent.com')) return oidc.jwks();
   const path = url.replace(`https://api.github.com/repos/${REPO}`, '');
   if (path === '') return Response.json({ full_name: REPO, default_branch: 'main' });
   if (!path.endsWith('/dispatches')) return Response.json({ message: 'Not Found' }, { status: 404 });
   const env = { ...process.env, LABOR_AUFTRAG: body.inputs.auftrag, LABOR_SERVER: server.url.origin, ACTIONS_ID_TOKEN_REQUEST_URL: `${server.url.origin}/ausweis?x=1`, ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'x', LABOR_LAUT: '1' };
   mac = spawn('python3', ['labor.py'], { cwd: import.meta.dir, env, stdio: 'inherit' });
+  mac.on('exit', () => t.room.lab.stop(1)); // sonst wartet die KI vergeblich
   return new Response(null, { status: 204 });
 };
 
@@ -69,7 +71,7 @@ const t = await team(
     }
     return steps.length ? steps.shift()(last) : openaiStream({ text: 'Fertig.' });
   },
-  { github, settings: { autonomy: false }, others: { 'token.actions.githubusercontent.com': () => oidc.jwks() } },
+  { github, settings: { autonomy: false } },
 );
 t.room.setKey('origin', ORIGIN);
 t.ws.onMessage((m) => m.type === 'labs' && m.labs[0] && log(`Stand: ${m.labs[0].status}`));

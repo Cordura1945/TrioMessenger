@@ -169,8 +169,8 @@ export class AppLab {
       const fail = done(reject);
       const stop = () => fail(signal.reason);
       const timer = setTimeout(() => {
+        fail(new LabError(nr === 0 ? 'Der Mac bei GitHub hat sich nicht rechtzeitig gemeldet. Sieh unter Actions nach dem Lauf „App-Labor“ oder versuch es später noch einmal.' : 'Die App antwortet nicht. Sieh mit app_look nach oder starte sie neu (app_act, neustart).'));
         if (nr === 0) this.#end(this.store.get(chatId), null);
-        fail(new LabError(nr === 0 ? 'Der Mac bei GitHub hat sich nicht rechtzeitig gemeldet. Später noch einmal versuchen.' : 'Die App antwortet nicht. Sieh mit app_look nach oder starte sie neu (app_act, neustart).'));
       }, ms);
       const waiter = { nr, resolve: done(resolve), reject: fail };
       live.waiting.add(waiter);

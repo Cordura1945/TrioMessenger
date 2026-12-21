@@ -23,6 +23,7 @@ src/
   connections.js            Zugänge zu Diensten per Karte (GitHub, Cloudflare, GitLab …)
   browser.js                Gemeinsames Browserfenster (Chrome bei Cloudflare, ein Tab je Chat)
   routines.js               Was Trio von selbst beginnt: Zeitplan und Test-Wächter
+  applab.js                 App-Labor: iPhone-Apps im Simulator auf einem Mac von GitHub
   preview.js                Abgeschotteter Rahmen für die HTML-Vorschau
   mcp.js                    Anmeldung und Werkzeuge von Diensten über MCP
   settings.js               Standardwerte, Grenzen, Prüfung, Umstellung alter Stände
@@ -49,12 +50,14 @@ src/
     repo-search.js          Textsuche im ganzen Repo
     files.js                Anhänge öffnen (auch ältere Bilder), Dateien schicken
     projects.js             Aus einem Chat ein Projekt machen
+    app.js                  IPA starten, bedienen, ansehen
     browser.js              Webseiten öffnen, bedienen, ansehen, um Hilfe bitten
     services.js             Zugang anfordern, verbundene Dienste benutzen
     memory.js               Gedächtnis des Teams, Suche im Verlauf
     web.js                  Webseiten lesen (nur Links, die ein Mensch geschickt hat)
 
   ui/index.html             Die App-Oberfläche (eine Datei)
+labor/                      Läuft auf dem Mac: IPA umbauen, Simulator, Fahrer (UI-Test)
 test/                       Tests mit Bun (Cloudflare-Laufzeit nachgebildet)
 ```
 
@@ -148,6 +151,24 @@ Vorher klären, ob der Anbieter diese Nutzung erlaubt.
 - Die KIs schicken Seiten mit `file_create`. Dateien derselben Nachricht (`style.css`, `app.js`) werden mitgeladen.
 - Die Vorschau ist abgeschottet: kein Zugriff auf Chat oder Anmeldung. Gespeichertes (`localStorage`) gilt nur, solange
   sie offen ist. Die kleine Vorschau führt keine Skripte aus und lädt nichts von fremden Servern.
+
+## App-Labor: iPhone-Apps testen
+
+- Du oder eine KI startet eine IPA im iPhone-Simulator (✦ → „iPhone-Simulator“ oder eine IPA im Chat antippen). Bis zum
+  ersten Bild dauert es etwa 5 Minuten, danach braucht jeder Schritt wenige Sekunden.
+- Die KIs tippen, schreiben, wischen, sehen Bild, Beschriftungen, Fehlermeldungen und Absturzberichte und können danach
+  den Code verbessern. Tippst du ins Bild, steuerst du, und sie warten.
+- Quellen: IPA als Anhang, neueste IPA einer Veröffentlichung oder ein Bau-Ergebnis mit „ipa“ im Namen. Auch unsigniert.
+  Nicht aus dem App Store (verschlüsselt).
+- Wie: Eine iPhone-App enthält dieselben arm64-Befehle wie eine Simulator-App. `labor/umbauen.py` schreibt die Kennung
+  um und signiert neu, `labor/Fahrer` bedient sie als UI-Test und holt sich die Befehle bei Trio.
+- Der Mac läuft über GitHub Actions im Repository der App (`.github/workflows/app-labor.yml`). Andere Repos brauchen eine
+  kleine Datei, die diese aufruft; die KIs richten sie ein. In öffentlichen Repos kostenlos, in privaten zählt eine
+  Mac-Minute zehnfach.
+- Sicherheit: Der Mac weist sich mit einem Ausweis von GitHub aus (OIDC), sonst antwortet Trio nicht. Im öffentlichen
+  Protokoll stehen keine Bilder, Texte oder Zugänge.
+- Grenzen des Simulators: keine Kamera, keine Push-Nachrichten, keine Widgets und Erweiterungen; der Schlüsselbund kann
+  fehlen. Geschwindigkeit und Haptik zeigt nur ein echtes iPhone.
 
 ## Gemeinsames Browserfenster
 
