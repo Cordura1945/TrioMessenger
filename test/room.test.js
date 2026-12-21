@@ -42,14 +42,15 @@ describe('Anmeldung', () => {
 });
 
 describe('Gruppenchat', () => {
-  test('@Claude legt Aufgabe für ChatGPT an, ChatGPT holt Grok dazu, Grok passt', async () => {
+  test('@Claude leitet, legt Aufgabe für ChatGPT an; ruft ChatGPT Grok, entscheidet Claude', async () => {
     const t = await loggedIn({
       anthropic: [
         () => anthropicStream({ text: 'Mach ich. ', tools: [{ id: 'tu1', name: 'task_create', args: { title: 'Drei Sternenmotive entwerfen', assignee: 'chatgpt' } }] }),
         () => anthropicStream({ text: 'Der Button ist eingeplant. @ChatGPT, deine Motive bitte.' }),
+        () => anthropicStream({ text: '[PASS]' }),
       ],
       openai: [() => responsesStream({ text: 'Hier drei Motive: Mond, Komet, Laterne. @Grok, passt das für Kinder?' })],
-      xai: [() => responsesStream({ text: '[PASS]' })],
+      xai: [],
     });
     await t.say(t.ws, { type: 'send', text: '@Claude bau einen Sternen-Button' });
     await t.idle();
@@ -60,8 +61,8 @@ describe('Gruppenchat', () => {
     const events = t.ws.of('message').map((m) => m.message).filter((m) => m.kind === 'event').map((m) => m.text);
     expect(events[0]).toContain('Claude → ChatGPT: #1 Drei Sternenmotive entwerfen');
 
-    // Reihenfolge der Anbieter: Claude (2 Runden wegen Werkzeug), ChatGPT, Grok
-    expect(t.fetchImpl.calls.map((c) => c.provider)).toEqual(['anthropic', 'anthropic', 'openai', 'xai']);
+    // Claude (2 Runden wegen Werkzeug), ChatGPT, dann wieder die Leitung statt direkt Grok
+    expect(t.fetchImpl.calls.map((c) => c.provider)).toEqual(['anthropic', 'anthropic', 'openai', 'anthropic']);
     // Zweite Claude-Runde enthält das Werkzeug-Ergebnis
     const second = t.fetchImpl.calls[1].body.messages;
     expect(second.at(-1).content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'tu1' });
@@ -69,8 +70,8 @@ describe('Gruppenchat', () => {
     const gptBody = t.fetchImpl.calls[2].body;
     expect(gptBody.input[0].content.at(-1).text).toContain('Claude: Mach ich.');
     expect(gptBody.instructions).toContain('#1 [offen] → ChatGPT: Drei Sternenmotive entwerfen');
-    // Grok antwortet mit [PASS] → keine Nachricht
-    expect(chat.some((m) => m.author === 'grok')).toBe(false);
+    // [PASS] → keine Nachricht
+    expect(chat.some((m) => m.text.includes('[PASS]'))).toBe(false);
     // Entwürfe wurden gestreamt und am Ende geleert
     expect(t.ws.of('draft').some((d) => d.agent === 'claude' && d.text.length > 0)).toBe(true);
     expect(t.ws.of('draft').filter((d) => d.agent === 'claude').at(-1).text).toBe('');
@@ -78,12 +79,13 @@ describe('Gruppenchat', () => {
     expect(t.ws.of('tasks').at(-1).tasks[0]).toMatchObject({ id: 1, assignee: 'chatgpt', status: 'offen' });
   });
 
-  test('ohne @ antworten alle in der Reihenfolge ChatGPT → Grok → Claude', async () => {
+  test('Einstellung „Alle“: ohne @ antworten alle in der Reihenfolge ChatGPT → Grok → Claude', async () => {
     const t = await loggedIn({
       openai: [() => responsesStream({ text: 'Idee A' })],
       xai: [() => responsesStream({ text: 'Einwand B' })],
       anthropic: [() => anthropicStream({ text: 'Plan C' })],
     });
+    await t.say(t.ws, { type: 'settings', settings: { responders: 'alle' } });
     await t.say(t.ws, { type: 'send', text: 'Wie machen wir den Nachtmodus?' });
     await t.idle();
     const authors = t.ws.of('message').map((m) => m.message).filter((m) => m.kind === 'chat').map((m) => m.author);

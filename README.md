@@ -35,7 +35,9 @@ src/
 
   tools/                    Werkzeuge, die die KIs aufrufen können
     tasks.js                Aufgaben-Board
-    github.js               Repo lesen, PR-Diffs, Änderungen als Pull Request
+    github.js               Repo lesen, PR-Diffs, Tests, Änderungen als Pull Request
+    repo-search.js          Textsuche im ganzen Repo
+    files.js                Anhänge aus dem Chat öffnen (auch ältere Bilder)
 
   ui/index.html             Die App-Oberfläche (eine Datei)
 test/                       Tests mit Bun (Cloudflare-Laufzeit nachgebildet)
@@ -87,9 +89,13 @@ Vorher klären, ob der Anbieter diese Nutzung erlaubt.
 
 ## Ablauf im Chat
 
-- Ohne `@` antworten alle (oder wen du in den Einstellungen wählst), in der Reihenfolge
-  ChatGPT → Grok → Claude. Mit `@Claude`, `@ChatGPT`, `@Grok` oder `@alle` gezielt.
-- Schreibt eine KI `@Name` oder weist eine Aufgabe zu, ist das Mitglied als Nächstes dran.
+- Eine KI leitet (Standard: Claude). Ohne `@` antwortet nur sie; ist sie aus, das nächste aktive
+  Mitglied. Mit `@Claude`, `@ChatGPT`, `@Grok` oder `@alle` sprichst du gezielt an.
+- Ist die angesprochene KI ausgeschaltet, kommt ein Hinweis. Niemand springt ungefragt ein.
+- Nur die Leitung verteilt Arbeit (`@Name` oder Aufgabe). Rufen andere jemanden, landet das bei der Leitung.
+- Code ändern darf nur, wer „Darf Code ändern“ hat (Standard: nur Claude). Den anderen fehlt das Werkzeug.
+- Jeder Chat hat ein eigenes Aufgaben-Board. `AGENTS.md` aus dem Repo bekommen alle KIs mit.
+- „Was sieht Claude?“ in den Einstellungen zeigt genau den Text, den eine KI bekommt.
 - Höchstens *n* KI-Antworten am Stück (Einstellungen), danach bist du wieder dran.
 - „Stopp“ bricht sofort ab. Antwortet eine KI mit `[PASS]`, erscheint nichts.
 

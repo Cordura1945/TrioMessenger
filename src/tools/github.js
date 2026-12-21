@@ -1,55 +1,95 @@
 // Werkzeuge für ein GitHub-Repository: lesen und Änderungen als Pull Request vorschlagen.
-// Auf den Standard-Branch wird nie direkt geschrieben.
+// Gearbeitet wird auf dem Arbeitsstand: „dev“, wenn es den Branch gibt, sonst der Standard-Branch.
+// Geschrieben wird nur in eigene Branches; dorthin und auf main schreibt keine KI direkt.
+import { searchTarball } from './repo-search.js';
 
 const MAX_FILE_CHARS = 40_000;
 const MAX_DIFF_CHARS = 30_000;
+const ACTIONS_HINT = 'Der GitHub-Token braucht dafür das Leserecht „Actions“.';
+/** Größere Dateien nur stellenweise ändern – sonst geht verloren, was die KI nicht gelesen hat. */
+const MAX_OVERWRITE_BYTES = 8_000;
 
 export function githubTools() {
   return [
     {
       name: 'repo_files',
-      description: 'Listet Dateien im Repository (optional nur unterhalb eines Pfads, optional auf einem Branch).',
+      description: 'Listet Dateien im Repository mit Größe (optional nur unterhalb eines Pfads, optional auf einem Branch).',
       schema: {
         type: 'object',
         properties: {
           path: { type: 'string', description: 'Ordner-Präfix, leer = alles' },
-          ref: { type: 'string', description: 'Branch, leer = Standard-Branch' },
+          ref: { type: 'string', description: 'Branch, leer = Arbeitsstand' },
         },
       },
       async run(args, ctx) {
         const gh = client(ctx);
-        const ref = args.ref || (await gh.defaultBranch());
+        const ref = args.ref || (await gh.workBranch());
         const tree = await gh.request('GET', `/git/trees/${encodeURIComponent(ref)}?recursive=1`);
         const prefix = String(args.path || '').replace(/^\/+/, '');
-        const files = (tree.tree || [])
-          .filter((e) => e.type === 'blob' && e.path.startsWith(prefix))
-          .map((e) => e.path);
+        const files = (tree.tree || []).filter((e) => e.type === 'blob' && e.path.startsWith(prefix));
         ctx.note(`🔎 ${ctx.agentName} schaut ins Repo${prefix ? `: ${prefix}` : ''}`);
-        const shown = files.slice(0, 400);
-        return `${files.length} Dateien auf ${ref}${files.length > shown.length ? ' (gekürzt)' : ''}:\n${shown.join('\n')}`;
+        const shown = files.slice(0, 400).map((e) => `${e.path}${e.size >= 1024 ? ` (${Math.round(e.size / 1024)} KB)` : ''}`);
+        return `${files.length} Dateien auf ${ref}${files.length > shown.length ? ' (gekürzt, nimm path)' : ''}:\n${shown.join('\n')}`;
+      },
+    },
+    {
+      name: 'repo_search',
+      permission: 'read',
+      description: 'Sucht einen Text in allen Dateien des Repositorys (Groß-/Kleinschreibung egal) und nennt Datei und Zeile. Der schnellste Weg zur richtigen Stelle – vor repo_read benutzen.',
+      schema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Gesuchter Text, z. B. ein Funktionsname (kein Regex)' },
+          path: { type: 'string', description: 'Ordner-Präfix, leer = alles' },
+          ref: { type: 'string', description: 'Branch, leer = Arbeitsstand' },
+        },
+        required: ['query'],
+      },
+      async run(args, ctx) {
+        const query = String(args.query || '').trim();
+        if (query.length < 2) return 'Fehler: Bitte mindestens 2 Zeichen suchen.';
+        const gh = client(ctx);
+        const ref = args.ref || (await gh.workBranch());
+        const response = await gh.raw(`/tarball/${encodePath(ref)}`, 60_000);
+        const { hits, files, more } = await searchTarball(response.body, { query, path: String(args.path || '').replace(/^\/+/, '') });
+        ctx.note(`🔎 ${ctx.agentName} sucht im Repo: ${query.slice(0, 60)}`);
+        if (!hits.length) return `Nichts gefunden für „${query}“ (${files} Dateien auf ${ref}).`;
+        return `${hits.length}${more ? '+' : ''} Treffer für „${query}“ auf ${ref}:\n${hits.map((h) => `${h.path}:${h.line}: ${h.text}`).join('\n')}${more ? '\n[Mehr Treffer vorhanden – genauer suchen oder path angeben.]' : ''}`;
       },
     },
     {
       name: 'repo_read',
-      description: 'Liest eine Textdatei aus dem Repository.',
+      description: 'Liest eine Datei aus dem Repository. Große Dateien in Abschnitten mit from_line/to_line (Zeilen aus repo_search). Bilder siehst du danach selbst.',
       schema: {
         type: 'object',
         properties: {
           path: { type: 'string' },
-          ref: { type: 'string', description: 'Branch, leer = Standard-Branch' },
+          ref: { type: 'string', description: 'Branch, leer = Arbeitsstand' },
+          from_line: { type: 'integer', description: 'erste Zeile (ab 1)' },
+          to_line: { type: 'integer', description: 'letzte Zeile' },
         },
         required: ['path'],
       },
       async run(args, ctx) {
         const gh = client(ctx);
         const path = cleanPath(args.path);
-        const query = args.ref ? `?ref=${encodeURIComponent(args.ref)}` : '';
-        const file = await gh.request('GET', `/contents/${encodePath(path)}${query}`);
+        const ref = args.ref || (await gh.workBranch());
+        const file = await gh.request('GET', `/contents/${encodePath(path)}?ref=${encodeURIComponent(ref)}`);
         if (Array.isArray(file)) return `Das ist ein Ordner:\n${file.map((f) => f.path).join('\n')}`;
-        if (file.encoding !== 'base64') return 'Datei kann nicht gelesen werden.';
-        ctx.note(`📄 ${ctx.agentName} liest ${path}`);
-        const text = decodeBase64(file.content);
-        return text.length > MAX_FILE_CHARS ? `${text.slice(0, MAX_FILE_CHARS)}\n[… gekürzt]` : text;
+        if (file.encoding !== 'base64') return 'Datei ist zu groß zum Lesen (über 1 MB).';
+        const bytes = decodeBase64(file.content);
+        const image = path.match(/\.(png|jpe?g|gif|webp)$/i);
+        if (image) {
+          ctx.note(`🖼 ${ctx.agentName} sieht sich ${path} an`);
+          const mime = `image/${image[1].toLowerCase().replace('jpg', 'jpeg')}`;
+          return ctx.showImage ? ctx.showImage({ name: path.split('/').pop(), mime, bytes }) : 'Das ist ein Bild.';
+        }
+        const text = decodeText(bytes);
+        if (text === null) return 'Das ist keine Textdatei.';
+        const { from, to, total, part } = lineRange(text, args.from_line, args.to_line);
+        ctx.note(`📄 ${ctx.agentName} liest ${path}${from > 1 || to < total ? ` (Zeilen ${from}–${to})` : ''}`);
+        if (from === 1 && to === total) return part;
+        return `[${path}, Zeilen ${from}–${to} von ${total}]\n${part}${to < total ? `\n[Es geht weiter: from_line=${to + 1}]` : ''}`;
       },
     },
     {
@@ -59,129 +99,261 @@ export function githubTools() {
       async run(_args, ctx) {
         const prs = await client(ctx).request('GET', '/pulls?state=open&per_page=20');
         if (!prs.length) return 'Keine offenen Pull Requests.';
-        return prs.map((p) => `#${p.number} ${p.title} (Branch ${p.head.ref}) ${p.html_url}`).join('\n');
+        return prs.map((p) => `#${p.number} ${p.title} (${p.head.ref} → ${p.base?.ref || '?'}) ${p.html_url}`).join('\n');
       },
     },
     {
       name: 'repo_pr_diff',
-      description: 'Zeigt die Änderungen eines Pull Requests (für Reviews).',
-      schema: { type: 'object', properties: { number: { type: 'integer' } }, required: ['number'] },
+      description: 'Zeigt die Änderungen eines Pull Requests (für Reviews). Bei großen PRs mit path eine einzelne Datei ansehen.',
+      schema: {
+        type: 'object',
+        properties: { number: { type: 'integer' }, path: { type: 'string', description: 'nur diese Datei' } },
+        required: ['number'],
+      },
       async run(args, ctx) {
-        const files = await client(ctx).request('GET', `/pulls/${Number(args.number)}/files?per_page=100`);
+        const all = await client(ctx).request('GET', `/pulls/${Number(args.number)}/files?per_page=100`);
+        const files = args.path ? all.filter((f) => f.filename === args.path) : all;
         ctx.note(`🧐 ${ctx.agentName} prüft PR #${args.number}`);
-        let out = '';
+        const head = `${all.length} Datei(en): ${all.map((f) => f.filename).join(', ')}\n`;
+        let out = head;
         for (const f of files) {
           out += `\n=== ${f.filename} (${f.status}, +${f.additions}/-${f.deletions})\n${f.patch || '(keine Textänderung)'}\n`;
-          if (out.length > MAX_DIFF_CHARS) return `${out.slice(0, MAX_DIFF_CHARS)}\n[… gekürzt]`;
+          if (out.length > MAX_DIFF_CHARS) return `${out.slice(0, MAX_DIFF_CHARS)}\n[… gekürzt – einzelne Dateien mit path ansehen]`;
         }
-        return out || 'Keine Dateien geändert.';
+        return files.length ? out : 'Keine passenden Dateien geändert.';
+      },
+    },
+    {
+      name: 'ci_status',
+      permission: 'read',
+      description: 'Zeigt, ob Tests und Builds zu einem Pull Request oder Branch grün sind, bei Fehlern mit dem Ende des Protokolls.',
+      schema: {
+        type: 'object',
+        properties: { number: { type: 'integer', description: 'Nummer des Pull Requests' }, branch: { type: 'string', description: 'oder ein Branch' } },
+      },
+      async run(args, ctx) {
+        const gh = client(ctx);
+        const sha = args.number
+          ? (await gh.request('GET', `/pulls/${Number(args.number)}`)).head.sha
+          : (await gh.request('GET', `/git/ref/heads/${encodePath(args.branch || (await gh.workBranch()))}`)).object.sha;
+        let runs;
+        try {
+          runs = (await gh.request('GET', `/actions/runs?head_sha=${sha}&per_page=10`)).workflow_runs || [];
+        } catch (error) {
+          return `Teststand nicht lesbar (${error.message}). ${ACTIONS_HINT}`;
+        }
+        ctx.note(`🚦 ${ctx.agentName} prüft die Tests${args.number ? ` von PR #${args.number}` : ''}`);
+        if (!runs.length) return 'Für diesen Stand sind (noch) keine Tests gelaufen.';
+        const jobs = [];
+        for (const run of runs) jobs.push(...((await gh.request('GET', `/actions/runs/${run.id}/jobs`)).jobs || []));
+        const failed = jobs.filter((j) => ['failure', 'timed_out'].includes(j.conclusion));
+        const lines = jobs.map((j) => `${failed.includes(j) ? '❌' : j.status !== 'completed' ? '⏳' : j.conclusion === 'success' ? '✅' : '➖'} ${j.name}: ${j.conclusion || j.status}`);
+        for (const j of failed.slice(0, 2)) lines.push(`\n--- Protokoll „${j.name}“ (Ende)\n${await jobLog(gh, j.id)}`);
+        return lines.join('\n');
       },
     },
     {
       name: 'repo_propose_change',
       description:
-        'Schreibt komplette Dateiinhalte in einen Arbeits-Branch (wird bei Bedarf vom Standard-Branch angelegt) und öffnet dafür einen Pull Request, falls es noch keinen gibt. Für Nachbesserungen denselben Branch erneut verwenden.',
+        'Ändert Dateien in deinem eigenen Arbeits-Branch und öffnet dafür einen Pull Request, falls es noch keinen gibt. Bestehende Dateien änderst du mit edits (genaue Textstelle → neuer Text), nur neue oder kleine Dateien mit content. Für Nachbesserungen denselben Branch erneut verwenden. Passt eine Stelle nicht, wird gar nichts geschrieben.',
       schema: {
         type: 'object',
         properties: {
-          branch: { type: 'string', description: 'z. B. claude/sterne-button' },
+          branch: { type: 'string', description: 'dein Name/Thema, z. B. claude/sterne-button' },
           title: { type: 'string', description: 'Titel des Pull Requests' },
           description: { type: 'string', description: 'Was und warum' },
           files: {
             type: 'array',
             items: {
               type: 'object',
-              properties: { path: { type: 'string' }, content: { type: 'string', description: 'kompletter neuer Inhalt' } },
-              required: ['path', 'content'],
+              properties: {
+                path: { type: 'string' },
+                edits: {
+                  type: 'array',
+                  description: 'Änderungen an einer bestehenden Datei',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      old_text: { type: 'string', description: 'genauer bisheriger Text mit Einrückung; muss genau einmal vorkommen' },
+                      new_text: { type: 'string', description: 'neuer Text' },
+                    },
+                    required: ['old_text', 'new_text'],
+                  },
+                },
+                content: { type: 'string', description: 'kompletter Inhalt einer neuen Datei' },
+              },
+              required: ['path'],
             },
           },
         },
         required: ['branch', 'title', 'files'],
       },
-      async run(args, ctx) {
-        const gh = client(ctx);
-        const base = await gh.defaultBranch();
-        const branch = String(args.branch || '').trim().replace(/[^A-Za-z0-9._/-]/g, '-').replace(/^\/+|\/+$/g, '');
-        if (!branch || branch === base) return `Fehler: Bitte einen eigenen Branch-Namen verwenden (nicht ${base}).`;
-        const files = Array.isArray(args.files) ? args.files.slice(0, 20) : [];
-        if (!files.length) return 'Fehler: Keine Dateien angegeben.';
-
-        await gh.ensureBranch(branch, base);
-        for (const f of files) {
-          const path = cleanPath(f.path);
-          const existing = await gh.request('GET', `/contents/${encodePath(path)}?ref=${encodeURIComponent(branch)}`, undefined, true);
-          await gh.request('PUT', `/contents/${encodePath(path)}`, {
-            message: `${args.title} (${ctx.agentName})`,
-            content: encodeBase64(String(f.content ?? '')),
-            branch,
-            ...(existing?.sha ? { sha: existing.sha } : {}),
-          });
-        }
-
-        const [owner] = ctx.github.repo.split('/');
-        const open = await gh.request('GET', `/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`);
-        let pr = open[0];
-        if (!pr) {
-          pr = await gh.request('POST', '/pulls', {
-            title: args.title,
-            head: branch,
-            base,
-            body: `${args.description || ''}\n\n— vorgeschlagen von ${ctx.agentName} über Trio`,
-          });
-          ctx.note(`🔀 ${ctx.agentName} hat PR #${pr.number} geöffnet: ${pr.title}\n${pr.html_url}`);
-        } else {
-          ctx.note(`🔀 ${ctx.agentName} hat PR #${pr.number} aktualisiert\n${pr.html_url}`);
-        }
-        return `Pull Request #${pr.number}: ${pr.html_url} (${files.length} Datei(en) auf ${branch}).`;
-      },
+      run: proposeChange,
     },
   ];
 }
 
-function client(ctx) {
+async function proposeChange(args, ctx) {
+  const gh = client(ctx);
+  const base = await gh.workBranch();
+  const branch = String(args.branch || '').trim();
+  if (!branch.startsWith(`${ctx.agentId}/`)) return `Fehler: Bitte einen eigenen Branch verwenden (${ctx.agentId}/…).`;
+
+  const refPath = `/git/ref/heads/${encodePath(branch)}`;
+  const existingRef = await gh.request('GET', refPath, undefined, true);
+  const parent = (existingRef || (await gh.request('GET', `/git/ref/heads/${encodePath(base)}`))).object.sha;
+  const commit = await gh.request('GET', `/git/commits/${parent}`);
+  const tree = await gh.request('GET', `/git/trees/${commit.tree.sha}?recursive=1`);
+  const known = new Map((tree.tree || []).filter((e) => e.type === 'blob').map((e) => [e.path, e]));
+
+  // Erst alles prüfen, dann in einem einzigen Commit schreiben.
+  const changes = new Map();
+  const problems = [];
+  for (const f of args.files) {
+    const path = cleanPath(f.path);
+    const old = known.get(path);
+    if (changes.has(path)) problems.push(`${path}: steht doppelt in files.`);
+    else if ((f.edits === undefined) === (f.content === undefined)) problems.push(`${path}: Bitte entweder edits oder content angeben.`);
+    else if (f.content !== undefined) {
+      if (old?.size > MAX_OVERWRITE_BYTES) problems.push(`${path}: hat ${Math.round(old.size / 1024)} KB und darf nicht komplett überschrieben werden. Nimm edits.`);
+      else changes.set(path, f.content);
+    } else if (!old) problems.push(`${path}: gibt es auf ${existingRef ? branch : base} nicht. Neue Dateien mit content anlegen.`);
+    else {
+      const blob = await gh.request('GET', `/git/blobs/${old.sha}`);
+      const text = decodeText(decodeBase64(blob.content));
+      if (text === null) problems.push(`${path}: ist keine Textdatei.`);
+      else {
+        const result = applyEdits(text, f.edits);
+        if (result.problem) problems.push(`${path}: ${result.problem}`);
+        else if (result.text !== text) changes.set(path, result.text);
+      }
+    }
+  }
+  if (problems.length) return `Nichts geschrieben. Bitte korrigieren:\n- ${problems.join('\n- ')}`;
+  if (!changes.size) return 'Nichts geschrieben: Der Inhalt ist schon so.';
+
+  const newTree = await gh.request('POST', '/git/trees', {
+    base_tree: commit.tree.sha,
+    tree: [...changes].map(([path, content]) => ({ path, mode: known.get(path)?.mode || '100644', type: 'blob', content })),
+  });
+  const newCommit = await gh.request('POST', '/git/commits', { message: `${args.title} (${ctx.agentName})`, tree: newTree.sha, parents: [parent] });
+  if (existingRef) await gh.request('PATCH', `/git/refs/heads/${encodePath(branch)}`, { sha: newCommit.sha, force: false });
+  else await gh.request('POST', '/git/refs', { ref: `refs/heads/${branch}`, sha: newCommit.sha });
+
+  const [owner] = ctx.github.repo.split('/');
+  const open = await gh.request('GET', `/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`);
+  let pr = open[0];
+  if (!pr) {
+    pr = await gh.request('POST', '/pulls', {
+      title: args.title,
+      head: branch,
+      base,
+      body: `${args.description || ''}\n\n— vorgeschlagen von ${ctx.agentName} über Trio`,
+    });
+    ctx.note(`🔀 ${ctx.agentName} hat PR #${pr.number} nach ${base} geöffnet: ${pr.title}\n${pr.html_url}`);
+  } else {
+    ctx.note(`🔀 ${ctx.agentName} hat PR #${pr.number} aktualisiert\n${pr.html_url}`);
+  }
+  return `Pull Request #${pr.number} nach ${base}: ${pr.html_url} (${[...changes.keys()].join(', ')}). Ob die Tests grün sind, zeigt ci_status in ein paar Minuten.`;
+}
+
+/** Ersetzt genaue Textstellen. Jede muss genau einmal vorkommen, sonst passiert nichts. */
+export function applyEdits(source, edits) {
+  const crlf = source.includes('\r\n') && !/(^|[^\r])\n/.test(source);
+  let text = crlf ? source.replaceAll('\r\n', '\n') : source;
+  for (const [i, edit] of edits.entries()) {
+    const from = crlf ? edit.old_text.replaceAll('\r\n', '\n') : edit.old_text;
+    const to = crlf ? edit.new_text.replaceAll('\r\n', '\n') : edit.new_text;
+    const at = from ? text.indexOf(from) : -1;
+    if (at < 0) return { problem: `Stelle ${i + 1} nicht gefunden. Lies die Datei noch einmal mit repo_read und übernimm den Text genau.` };
+    if (text.indexOf(from, at + 1) >= 0) return { problem: `Stelle ${i + 1} kommt mehrfach vor. Nimm mehr Zeilen drumherum dazu.` };
+    text = text.slice(0, at) + to + text.slice(at + from.length);
+  }
+  return { text: crlf ? text.replaceAll('\n', '\r\n') : text };
+}
+
+/** Abschnitt in ganzen Zeilen, höchstens MAX_FILE_CHARS lang. */
+export function lineRange(text, fromLine, toLine) {
+  const lines = text.split('\n');
+  const total = lines.length;
+  const from = Math.min(Math.max(1, fromLine || 1), total);
+  const wanted = Math.min(Math.max(from, toLine || total), total);
+  let to = from;
+  let size = lines[from - 1].length;
+  while (to < wanted && size + 1 + lines[to].length <= MAX_FILE_CHARS) {
+    size += 1 + lines[to].length;
+    to += 1;
+  }
+  return { from, to, total, part: lines.slice(from - 1, to).join('\n').slice(0, MAX_FILE_CHARS) };
+}
+
+/** Regeln und Arbeitsstand des Repos für die Systemanweisung. Fehler stören den Chat nicht. */
+export async function loadRepoContext({ github, fetchImpl }) {
+  const gh = client({ github, fetchImpl }, 6_000);
+  const branch = await gh.workBranch();
+  const file = await gh.request('GET', `/contents/AGENTS.md?ref=${encodeURIComponent(branch)}`, undefined, true);
+  return { branch, rules: file?.encoding === 'base64' ? decodeText(decodeBase64(file.content)) || '' : '' };
+}
+
+async function jobLog(gh, id) {
+  try {
+    const log = await (await gh.raw(`/actions/jobs/${id}/logs`, 30_000)).text();
+    const lines = log.slice(-200_000).split('\n').map((l) => l.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /, '').trimEnd());
+    const error = lines.findLastIndex((l) => l.includes('##[error]'));
+    const end = error >= 0 ? error + 1 : lines.length;
+    return lines.slice(Math.max(0, end - 60), end).join('\n').slice(-6000);
+  } catch (error) {
+    return `(nicht lesbar: ${error.message}. ${ACTIONS_HINT})`;
+  }
+}
+
+function client(ctx, timeoutMs = 30_000) {
   if (!ctx.github?.token || !ctx.github?.repo) throw new Error('GitHub ist nicht eingerichtet.');
   const { token, repo } = ctx.github;
   const fetchImpl = ctx.fetchImpl || fetch;
-  let defaultBranchCache;
+  const headers = {
+    authorization: `Bearer ${token}`,
+    accept: 'application/vnd.github+json',
+    'x-github-api-version': '2022-11-28',
+    'user-agent': 'trio-chat',
+  };
+
+  async function fail(response) {
+    const text = await response.text();
+    let message = text;
+    try {
+      message = JSON.parse(text).message || text;
+    } catch {
+      // kein JSON
+    }
+    throw new Error(`GitHub ${response.status}: ${String(message).slice(0, 200)}`);
+  }
 
   async function request(method, path, body, allowNotFound = false) {
     const response = await fetchImpl(`https://api.github.com/repos/${repo}${path}`, {
       method,
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: 'application/vnd.github+json',
-        'x-github-api-version': '2022-11-28',
-        'user-agent': 'trio-chat',
-        ...(body ? { 'content-type': 'application/json' } : {}),
-      },
+      headers: body ? { ...headers, 'content-type': 'application/json' } : headers,
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (allowNotFound && response.status === 404) return null;
+    if (!response.ok) await fail(response);
     const text = await response.text();
-    if (!response.ok) {
-      let message = text;
-      try {
-        message = JSON.parse(text).message || text;
-      } catch {
-        // kein JSON
-      }
-      throw new Error(`GitHub ${response.status}: ${String(message).slice(0, 200)}`);
-    }
     return text ? JSON.parse(text) : {};
   }
 
   return {
     request,
-    async defaultBranch() {
-      if (!defaultBranchCache) defaultBranchCache = (await request('GET', '')).default_branch;
-      return defaultBranchCache;
+    /** Antwort ohne JSON (Archiv, Protokoll). */
+    async raw(path, ms) {
+      const response = await fetchImpl(`https://api.github.com/repos/${repo}${path}`, { headers, signal: AbortSignal.timeout(ms) });
+      if (!response.ok) await fail(response);
+      return response;
     },
-    async ensureBranch(branch, base) {
-      const exists = await request('GET', `/git/ref/heads/${encodePath(branch)}`, undefined, true);
-      if (exists) return;
-      const head = await request('GET', `/git/ref/heads/${encodePath(base)}`);
-      await request('POST', '/git/refs', { ref: `refs/heads/${branch}`, sha: head.object.sha });
+    /** Arbeitsstand: dev, wenn vorhanden, sonst der Standard-Branch (gemerkt für diese Antwort). */
+    async workBranch() {
+      ctx.github.workBranch ||= (await request('GET', '/git/ref/heads/dev', undefined, true)) ? 'dev' : (await request('GET', '')).default_branch;
+      return ctx.github.workBranch;
     },
   };
 }
@@ -198,15 +370,14 @@ function encodePath(path) {
 
 function decodeBase64(b64) {
   const binary = atob(String(b64).replace(/\s/g, ''));
-  const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-  return new TextDecoder().decode(bytes);
+  return Uint8Array.from(binary, (c) => c.charCodeAt(0));
 }
 
-function encodeBase64(text) {
-  const bytes = new TextEncoder().encode(text);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+/** Text oder null. Streng, damit eine Binärdatei nicht beschädigt zurückgeschrieben wird. */
+function decodeText(bytes) {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
   }
-  return btoa(binary);
 }

@@ -99,3 +99,7 @@ export function fromBase64(b64) {
 
 export const isImage = (mime) => /^image\/(png|jpe?g|gif|webp)$/.test(mime || '');
 export const isPdf = (mime) => mime === 'application/pdf';
+
+const TEXT_MIME = /^(text\/|application\/(json|xml|javascript|x-yaml|yaml|x-sh|sql))/;
+const TEXT_EXT = /\.(txt|md|markdown|csv|tsv|json|ya?ml|xml|html?|css|js|mjs|ts|tsx|jsx|swift|kt|py|rb|go|rs|java|c|h|cpp|sh|sql|toml|ini|log)$/i;
+export const isTextFile = (name, mime) => TEXT_MIME.test(mime || '') || TEXT_EXT.test(name || '');

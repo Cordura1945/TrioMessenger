@@ -16,7 +16,7 @@ export const AGENTS = {
     provider: 'openai',
     defaultModel: 'gpt-6.3-astra',
     aliases: ['chatgpt', 'gpt', 'openai', 'codex'],
-    role: 'Kreative Ideen, Vorlagen, kindgerechte Texte und verspielte Gestaltung.',
+    role: 'Ideen, Texte und Gestaltung der Oberfläche. Prüft Pläne und Pull Requests aus Sicht der Nutzer.',
   },
   venice: {
     id: 'venice',
@@ -62,6 +62,14 @@ export function agentName(id, settings) {
   return settings?.agents?.[id]?.name || AGENTS[id]?.name || id;
 }
 
+/**
+ * Wer leitet: das in den Einstellungen gewählte Mitglied, sonst Claude, sonst das nächste aktive.
+ * @param {string[]} members  aktive Mitglieder des Chats
+ */
+export function leadAgent(members, settings) {
+  return [settings?.responders, 'claude', 'chatgpt', ...VENICE_SLOTS, 'grok'].find((id) => members.includes(id)) || null;
+}
+
 const ALL_WORDS = ['alle', 'all', 'team', 'ihr'];
 
 /**
@@ -99,10 +107,10 @@ export function mentionLabel(id, settings) {
 
 /**
  * Findet @-Erwähnungen in einem Text, in der Reihenfolge des Auftretens.
- * "@alle" zählt als alle Mitglieder. Zitierte Zeilen ("> …", z. B. beim Antworten) zählen nicht.
+ * "@alle" zählt als alle Mitglieder (mit all: false gar nicht). Zitierte Zeilen ("> …", z. B. beim Antworten) zählen nicht.
  * @returns {string[]} Agent-IDs ohne Dopplungen
  */
-export function findMentions(text, extraAliases = {}) {
+export function findMentions(text, extraAliases = {}, { all = true } = {}) {
   const found = [];
   const pattern = /@([a-zäöüß]+)/gi;
   const own = String(text || '').split('\n').filter((line) => !line.trimStart().startsWith('>')).join('\n');
@@ -110,7 +118,7 @@ export function findMentions(text, extraAliases = {}) {
   while ((match = pattern.exec(own))) {
     const word = match[1].toLowerCase();
     if (ALL_WORDS.includes(word)) {
-      for (const id of AGENT_ORDER) if (!found.includes(id)) found.push(id);
+      if (all) for (const id of AGENT_ORDER) if (!found.includes(id)) found.push(id);
       continue;
     }
     const agent = Object.values(AGENTS).find((a) => a.aliases.includes(word) || extraAliases[a.id]?.includes(word));

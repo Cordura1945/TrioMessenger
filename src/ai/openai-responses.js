@@ -198,10 +198,12 @@ export class OpenAIResponsesClient extends AIClient {
       }
     }
     if (lastRaw >= 0) {
-      const outputs = messages
-        .slice(lastRaw + 1)
-        .filter((m) => m.role === 'tool')
-        .map((m) => ({ type: 'function_call_output', call_id: m.toolCallId, output: m.content }));
+      const outputs = [];
+      for (const m of messages.slice(lastRaw + 1)) {
+        if (m.role === 'tool') outputs.push({ type: 'function_call_output', call_id: m.toolCallId, output: m.content });
+        // Vom Werkzeug geöffnete Dateien (file_open) kommen als eigene Nachricht hinterher.
+        else if (m.role === 'user') outputs.push({ role: 'user', content: await this.#userContent(m.content) });
+      }
       return { input: outputs, previousId: messages[lastRaw].raw.id };
     }
     const input = [];
