@@ -4,8 +4,8 @@
 //   web_search, code_interpreter, image_generation (OpenAI), x_search (Grok)
 // Eigene Werkzeuge (Aufgaben, GitHub) laufen als Funktionen.
 // Erzeugte Bilder und Dateien werden geladen und als `files` zurückgegeben.
-import { AIClient, fromBase64, isImage, splitContent, toBase64 } from './client.js';
-import { parseArgs, readServerSentEvents, request, requestJson } from './http.js';
+import { AIClient, fromBase64, isImage, isTextFile, splitContent, toBase64 } from './client.js';
+import { ApiError, parseArgs, readServerSentEvents, request, requestJson } from './http.js';
 
 const ACTIVITY = {
   web_search_call: 'sucht im Web',
@@ -17,6 +17,7 @@ const ACTIVITY = {
 
 /** Dateien werden als Base64 mitgeschickt – größere würden den Arbeitsspeicher sprengen. */
 const MAX_INLINE_BYTES = 20 * 1024 * 1024;
+const MAX_TEXT_BYTES = 200_000;
 
 const LABELS = {
   web_search: 'im Web suchen',
@@ -48,7 +49,7 @@ export class OpenAIResponsesClient extends AIClient {
   }
 
   get capabilities() {
-    return [...this.builtinTools.map((t) => LABELS[t.type]).filter(Boolean), 'Bilder im Chat ansehen'];
+    return [...this.builtinTools.map((t) => LABELS[t.type]).filter(Boolean), 'Bilder im Chat ansehen', this.inputFiles ? 'Textdateien, PDF und Office-Dateien lesen' : 'Textdateien lesen'];
   }
 
   async #auth() {
@@ -80,11 +81,18 @@ export class OpenAIResponsesClient extends AIClient {
           ...(tools.length ? { tools } : {}),
           ...(previousId ? { previous_response_id: previousId } : {}),
         };
-    const response = await request(this.provider, this.fetchImpl, `${base}/responses`, {
-      headers: { accept: 'text/event-stream', ...headers },
-      body,
-      signal: req.signal,
-    });
+    if (req.effort && req.effort !== 'auto' && !this.rejectsEffort) body.reasoning = { effort: req.effort };
+    const open = () => request(this.provider, this.fetchImpl, `${base}/responses`, { headers: { accept: 'text/event-stream', ...headers }, body, signal: req.signal, retries: 2 });
+    let response;
+    try {
+      response = await open();
+    } catch (error) {
+      // Ältere Modelle kennen keine Denkstufe: einmal ohne versuchen.
+      if (!body.reasoning || !(error instanceof ApiError) || error.status !== 400 || !/reason|effort/i.test(error.message)) throw error;
+      this.rejectsEffort = true;
+      delete body.reasoning;
+      response = await open();
+    }
 
     let final = null;
     // Mit store:false (Abo) kann response.completed ohne output kommen – deshalb die
@@ -167,7 +175,7 @@ export class OpenAIResponsesClient extends AIClient {
         .filter((i) => i.type === 'function_call')
         .map((i) => ({ id: i.call_id, name: i.name, args: parseArgs(i.arguments) })),
       files,
-      usage: { input: res.usage?.input_tokens || 0, output: res.usage?.output_tokens || 0 },
+      usage: { input: res.usage?.input_tokens || 0, output: res.usage?.output_tokens || 0, cached: res.usage?.input_tokens_details?.cached_tokens || 0 },
       stop: res.status,
       raw: this.plan ? { provider: 'responses-plan', output: replayable(output) } : { provider: 'responses', id: res.id },
     };
@@ -223,6 +231,8 @@ export class OpenAIResponsesClient extends AIClient {
           parts.push({ type: 'input_text', text: `(Datei ${f.name} ist zu groß für die direkte Übergabe – bis 20 MB.)` });
         } else if (isImage(f.mimeType)) {
           parts.push({ type: 'input_image', image_url: `data:${f.mimeType};base64,${toBase64(await f.bytes())}` });
+        } else if (isTextFile(f.name, f.mimeType) && f.size <= MAX_TEXT_BYTES) {
+          parts.push({ type: 'input_text', text: `--- Datei ${f.name} ---\n${new TextDecoder().decode(await f.bytes())}\n--- Ende ${f.name} ---` });
         } else if (this.inputFiles) {
           parts.push({ type: 'input_file', filename: f.name, file_data: `data:${f.mimeType || 'application/octet-stream'};base64,${toBase64(await f.bytes())}` });
         } else {

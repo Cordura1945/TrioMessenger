@@ -21,6 +21,7 @@ async function start(script, { keys = ['anthropic', 'openai', 'xai'], settings }
   await t.say(ws, { type: 'setup', password: 'sterne-und-mond' });
   if (settings) await t.say(ws, { type: 'settings', settings });
   for (const name of keys) await t.say(ws, { type: 'credential_set', name, value: `key-${name}` });
+  if (keys.includes('github')) await t.say(ws, { type: 'chat_update', chatId: 1, project: { name: 'Trio', repo: 'Cordura1945/TrioMessenger' } });
   const ask = async (text, extra = {}) => {
     await t.say(ws, { type: 'send', text, ...extra });
     await t.idle();
@@ -169,12 +170,13 @@ describe('Kontext', () => {
   test('zu lange Texte werden mit Hinweis abgelehnt, nie gekürzt', async () => {
     const t = await start({});
     const project = 'p'.repeat(15_000);
-    await t.say(t.ws, { type: 'settings', settings: { project, agents: { grok: { role: 'r'.repeat(3_000) } } } });
-    expect(t.ws.of('settings').at(-1).settings.project).toBe(project);
+    await t.say(t.ws, { type: 'settings', settings: { agents: { grok: { role: 'r'.repeat(3_000) } } } });
+    await t.say(t.ws, { type: 'project_create', project: { name: 'P', description: project } });
+    expect(t.ws.of('projects').at(-1).projects[0].description).toBe(project);
     expect(t.ws.of('settings').at(-1).settings.agents.grok.role).toHaveLength(3_000);
-    await t.say(t.ws, { type: 'settings', settings: { project: 'p'.repeat(20_001) } });
+    await t.say(t.ws, { type: 'project_update', id: 1, project: { description: 'p'.repeat(20_001) } });
     expect(t.ws.of('error').at(-1).text).toContain('20.001 von höchstens 20.000');
-    expect(t.room.settings().project).toBe(project);
+    expect(t.room.projects.get(1).description).toBe(project);
     await t.ask('x'.repeat(32_001));
     expect(t.ws.of('error').at(-1).text).toContain('Die Nachricht ist zu lang');
     expect(t.authors()).toEqual([]);

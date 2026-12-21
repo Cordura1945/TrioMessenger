@@ -12,7 +12,11 @@ const defaults = new Map([
   ['repo_pr_diff', 'read'],
   ['repo_propose_change', 'write'],
   ['memory_add', 'write'],
-  ['memory_search', 'read'],
+  ['memory_forget', 'write'],
+  ['chat_search', 'read'],
+  ['web_read', 'read'],
+  ['github_repos', 'read'],
+  ['project_set', 'write'],
   ['ci_status', 'read'],
   ['repo_search', 'read'],
   ['file_open', 'read'],
@@ -85,8 +89,12 @@ function describe(name, args) {
       return 'Aufgabe #' + args.id + ' ändern';
     case 'repo_propose_change':
       return 'Pull Request „' + args.title + '“ · ' + args.branch + ' · ' + args.files.map((f) => f.path).join(', ');
+    case 'project_set':
+      return 'Projekt „' + args.name + '“ · ' + (args.repo ? 'Repository ' + args.repo : args.new_repo ? 'neues privates Repository ' + args.new_repo : 'ohne Repository');
     case 'memory_add':
-      return 'Projektwissen speichern';
+      return 'Merken: ' + args.text;
+    case 'memory_forget':
+      return 'Aus dem Gedächtnis löschen: M' + args.id;
     default:
       return name;
   }

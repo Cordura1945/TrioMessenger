@@ -21,6 +21,8 @@ plugin({
 });
 
 const { Room } = await import('../src/room.js');
+const { RETRY } = await import('../src/ai/http.js');
+RETRY.baseMs = 1; // in Tests nicht warten
 
 export class FakeSocket {
   constructor() {

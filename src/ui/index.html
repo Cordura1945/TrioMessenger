@@ -273,6 +273,17 @@ textarea.field{resize:vertical;min-height:70px;line-height:1.4}
 .hint a{color:var(--link)}
 .pill{display:inline-block;font-size:12px;padding:3px 9px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);color:var(--muted)}
 .pill.ok{color:var(--ok);border-color:var(--ok-line)}
+.steps{margin:0 0 7px;font-size:12.5px;color:var(--muted)}
+.steps summary{cursor:pointer;padding:3px 0;list-style-position:inside}
+.steps ul{margin:2px 0 4px;padding-left:18px;line-height:1.4;overflow-wrap:anywhere}
+.doing{margin-left:9px;font-size:13px;color:var(--muted)}
+.tabbar{position:sticky;top:-4px;z-index:2;display:flex;gap:4px;padding:4px;margin:-4px 0 12px;background:var(--panel2);border:1px solid var(--line);border-radius:14px}
+.tabbar button{flex:1;border:0;background:none;color:var(--muted);font-size:14px;font-weight:600;padding:9px 4px;border-radius:10px}
+.tabbar button[aria-selected="true"]{background:var(--bar);color:var(--text);box-shadow:var(--shadow)}
+.agent-more>summary{cursor:pointer;padding:10px 0 4px;color:var(--link);font-size:14.5px}
+.mem{display:flex;gap:8px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--line);font-size:14.5px;line-height:1.35}
+.mem span{flex:1;overflow-wrap:anywhere}
+.mem small{display:block;color:var(--muted);font-size:12px}
 pre.ctx{white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.45 ui-monospace,Menlo,monospace;background:var(--code-bg);border-radius:8px;padding:10px;max-height:55vh;overflow:auto;margin:6px 0 0}
 .switch{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:4px}
 .switch input{width:46px;height:28px;appearance:none;-webkit-appearance:none;background:var(--panel2);border:1px solid var(--line);border-radius:999px;position:relative;transition:.2s;flex:none}
@@ -394,6 +405,14 @@ table.usage td:first-child,table.usage th:first-child{text-align:left}
           <div class="icons" id="chatIcons"></div>
           <label class="lbl">Name</label>
           <input class="field" id="chatName" maxlength="40" placeholder="z. B. Design mit ChatGPT">
+          <label class="lbl">Projekt</label>
+          <select class="field" id="chatProject"></select>
+          <div id="chatProjectNew" hidden>
+            <label class="lbl">Name des Projekts</label><input class="field" id="newProjectName" maxlength="60" placeholder="z. B. Mondkarte">
+            <label class="lbl">Worum geht es?</label><textarea class="field" id="newProjectText" rows="3" placeholder="Ziel, für wen, was ist wichtig?"></textarea>
+            <label class="lbl">GitHub-Repository <small>(kann leer bleiben)</small></label><input class="field" id="newProjectRepo" placeholder="besitzer/name" autocapitalize="off" spellcheck="false">
+          </div>
+          <div class="hint">Ein freier Chat weiß nichts von deinen Projekten. Du kannst jederzeit wechseln, der Verlauf bleibt.</div>
           <label class="lbl">Wer ist dabei?</label>
           <div id="chatMembers"></div>
           <div class="hint">KIs, die du hier abwählst, lesen und schreiben in diesem Chat nicht mehr mit. In den anderen Chats bleiben sie. Weitere Venice-Modelle (z. B. DeepSeek, Qwen) fügst du in den Einstellungen bei Venice hinzu.</div>
@@ -440,15 +459,15 @@ function constellation(ids, big) {
   const pts = ids.map((id, i) => big
     ? [n === 1 ? W / 2 : 46 + i * (W - 92) / (n - 1), 74 + Math.sin(i * 2.2 + 0.7) * (n === 1 ? 0 : 38)]
     : [8 + i * 16, i % 2 ? 15 : 7]);
-  const live = state.busy ? state.typing : null;
-  const from = live && state.lastSpeaker?.[state.chatId];
+  const live = state.busy ? state.typing : [];
+  const from = live.length && state.lastSpeaker?.[state.chatId];
   let lines = pts.slice(1).map((p, i) => `<line x1="${pts[i][0]}" y1="${pts[i][1]}" x2="${p[0]}" y2="${p[1]}"/>`).join('');
-  const a = ids.indexOf(from), b = ids.indexOf(live);
-  if (a >= 0 && b >= 0 && a !== b) lines += `<line class="pass" x1="${pts[a][0]}" y1="${pts[a][1]}" x2="${pts[b][0]}" y2="${pts[b][1]}"/>`;
+  const a = ids.indexOf(from);
+  for (const b of live.map((id) => ids.indexOf(id))) if (a >= 0 && b >= 0 && a !== b) lines += `<line class="pass" x1="${pts[a][0]}" y1="${pts[a][1]}" x2="${pts[b][0]}" y2="${pts[b][1]}"/>`;
   const stars = ids.map((id, i) => {
     const c = (COLORS[id] || OTHER).fg;
-    const r = big ? (id === live ? 16 : 12) : (id === live ? 7 : 5.5);
-    const cls = `star${id === live ? ' live' : ''}${state.agents[id]?.ready ? '' : ' off'}`;
+    const r = big ? (live.includes(id) ? 16 : 12) : (live.includes(id) ? 7 : 5.5);
+    const cls = `star${live.includes(id) ? ' live' : ''}${state.agents[id]?.ready ? '' : ' off'}`;
     const star = `<path class="${cls}" d="${SPARK}" transform="translate(${pts[i][0]} ${pts[i][1]}) scale(${r})" style="fill:${c};color:${c}"/>`;
     if (!big) return star;
     return `<g data-star="${esc(id)}" role="button" aria-label="${esc(agentName(id))} ansprechen"><circle class="hit" cx="${pts[i][0]}" cy="${pts[i][1] + 10}" r="26"/>${star}<text x="${pts[i][0]}" y="${pts[i][1] + 34}" text-anchor="middle" style="fill:${c}">${esc(agentName(id))}</text></g>`;
@@ -467,18 +486,19 @@ const STOP_ICON = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7
 const state = {
   ws: null, token: load('trio.token'), authed: false, retry: 0, retryTimer: null,
   messages: [], tasks: [], settings: null, agents: {}, order: [], credentials: {}, usage: {},
-  busy: false, typing: null, drafts: {}, models: {}, replyTo: null, actionFor: null, unseen: 0,
+  busy: false, typing: [], drafts: {}, models: {}, replyTo: null, actionFor: null, unseen: 0,
   fileInfo: null, pending: [], deleted: new Set(), activity: {}, fileList: null,
   login: {}, grokPoll: null, approvals: [],
   chats: [], chatId: Number(load('trio.chat')) || null, messagesByChat: {}, runsByChat: {}, unread: {},
-  lastSpeaker: {}, search: '',
+  lastSpeaker: {}, search: '', memory: [], projects: [], openSteps: new Set(), openAgents: null, settingsTab: 'team',
 };
 // Verlauf und Ablauf gelten immer für den aktiven Chat; andere Chats liegen in messagesByChat/runsByChat.
-function runOf(id) { return (state.runsByChat[id] ||= { busy: false, typing: null, drafts: {}, activity: {} }); }
+function runOf(id) { return (state.runsByChat[id] ||= { busy: false, typing: [], drafts: {}, activity: {} }); }
 for (const key of ['busy', 'typing', 'drafts', 'activity']) {
   Object.defineProperty(state, key, { get: () => runOf(state.chatId)[key], set: (v) => { runOf(state.chatId)[key] = v; }, configurable: true });
 }
 Object.defineProperty(state, 'messages', { get: () => (state.messagesByChat[state.chatId] ||= []), set: (v) => { state.messagesByChat[state.chatId] = v; }, configurable: true });
+function currentProject() { return state.projects.find((p) => p.id === currentChat()?.projectId) || null; }
 function currentChat() { return state.chats.find((c) => c.id === state.chatId) || null; }
 function chatMemberIds() {
   const chat = currentChat();
@@ -603,7 +623,7 @@ function onMessage(m) {
       if (m.message.author !== 'mensch' && m.message.kind === 'chat') state.unread[cid] = (state.unread[cid] || 0) + 1;
     }
     if (m.type === 'draft') { if (m.text) r.drafts[m.agent] = m.text; else delete r.drafts[m.agent]; }
-    if (m.type === 'typing') r.typing = m.agent;
+    if (m.type === 'typing') r.typing = m.agents;
     if (m.type === 'busy') { r.busy = m.busy; if (!m.busy) { r.drafts = {}; r.activity = {}; } }
     if (m.type === 'activity') r.activity[m.agent] = m.text;
     if (m.type === 'cleared') state.messagesByChat[cid] = [];
@@ -620,7 +640,7 @@ function onMessage(m) {
       state.messagesByChat = {};
       state.runsByChat = {};
       for (const [id, r] of Object.entries(m.runs || {})) Object.assign(runOf(Number(id)), { busy: r.busy, typing: r.typing });
-      Object.assign(state, { messages: m.messages, tasks: m.tasks, busy: m.busy, typing: m.typing, drafts: {}, fileInfo: m.files || null, approvals: m.approvals || [] });
+      Object.assign(state, { messages: m.messages, tasks: m.tasks, memory: m.memory || [], projects: m.projects || [], busy: m.busy, typing: m.typing, drafts: {}, fileInfo: m.files || null, approvals: m.approvals || [] });
       renderApprovals();
       if (m.grokLogin) { onGrokLogin(m.grokLogin); setTimeout(() => grokPollTick(true), 300); }
       $('attachBtn').hidden = !state.fileInfo;
@@ -651,7 +671,7 @@ function onMessage(m) {
       if (m.text) { state.drafts[m.agent] = m.text; delete state.activity[m.agent]; } else delete state.drafts[m.agent];
       renderHeader();
       return renderList(false);
-    case 'activity': state.activity[m.agent] = m.text; return renderHeader();
+    case 'activity': state.activity[m.agent] = m.text; renderHeader(); return renderList(false);
     case 'files': state.fileList = m; return renderSettings();
     case 'approval':
       if (!state.approvals.some((a) => a.id === m.card.id)) state.approvals.push(m.card);
@@ -672,9 +692,11 @@ function onMessage(m) {
     case 'chatgpt_login': return onChatGPTLogin(m);
     case 'grok_login': return onGrokLogin(m);
     case 'file_deleted': state.deleted.add(m.id); return renderList(false);
-    case 'typing': state.typing = m.agent; renderHeader(); return renderList(false);
+    case 'typing': state.typing = m.agents; renderHeader(); return renderList(false);
     case 'busy': state.busy = m.busy; if (!m.busy) { state.drafts = {}; state.activity = {}; } renderHeader(); updateSend(); return renderList(false);
     case 'tasks': state.tasks = m.tasks; return renderTasks();
+    case 'projects': state.projects = m.projects; renderHeader(); if (!state.messages.length) renderList(false); if (!$('settingsSheet').hidden) renderSettings(); return;
+    case 'memory': state.memory = m.memory; if (!$('settingsSheet').hidden) renderSettings(); return;
     case 'settings':
       applySettings(m); renderHeader(); renderChips(); updatePlaceholder(); if (!state.messages.length) renderList(false);
       if (state.credentials?.venice?.set && !state.models.venice && !$('settingsSheet').hidden) { state.models.venice = { models: [] }; send({ type: 'models', agent: 'venice' }); } if (!$('settingsSheet').hidden) renderSettings(); return;
@@ -760,6 +782,10 @@ function openChatSheet(id) {
   renderIconPick();
   $('chatSave').textContent = chat ? 'Speichern' : 'Chat anlegen';
   $('chatDelete').hidden = !chat || state.chats.length <= 1;
+  $('chatProject').innerHTML = `<option value="">Freier Chat (kein Projekt)</option>${state.projects.map((p) => `<option value="${p.id}">${esc(p.name)}${p.repo ? ` · ${esc(p.repo)}` : ''}</option>`).join('')}<option value="neu">＋ Neues Projekt …</option>`;
+  $('chatProject').value = chat?.projectId || '';
+  $('chatProjectNew').hidden = true;
+  for (const field of ['newProjectName', 'newProjectText', 'newProjectRepo']) $(field).value = '';
   const members = chat ? chat.members : state.order.filter((aid) => state.settings?.agents[aid]?.enabled);
   $('chatMembers').innerHTML = state.order.filter(visibleAgent).map((aid) => {
     const a = state.agents[aid];
@@ -772,10 +798,20 @@ function openChatSheet(id) {
 $('chatSave').onclick = () => {
   const members = [...document.querySelectorAll('#chatMembers [data-member]:checked')].map((el) => el.dataset.member);
   const name = $('chatName').value.trim();
-  if (chatEdit) send({ type: 'chat_update', chatId: chatEdit, name, members, icon: chatIconPick });
-  else send({ type: 'chat_create', name, members, icon: chatIconPick });
+  const choice = $('chatProject').value;
+  if (choice === 'neu' && !$('newProjectName').value.trim()) return $('newProjectName').focus();
+  const repo = $('newProjectRepo');
+  const wrong = choice === 'neu' && repo.value.trim() && !/^(https:\/\/)?((www\.)?github\.com\/)?[\w-]+\/[\w.-]+\/?$/i.test(repo.value.trim());
+  repo.setCustomValidity(wrong ? 'So sieht es richtig aus: besitzer/name' : '');
+  if (wrong) return repo.reportValidity();
+  const project = choice === 'neu'
+    ? { project: { name: $('newProjectName').value, description: $('newProjectText').value, repo: $('newProjectRepo').value } }
+    : { projectId: Number(choice) || null };
+  if (chatEdit) send({ type: 'chat_update', chatId: chatEdit, name, members, icon: chatIconPick, ...project });
+  else send({ type: 'chat_create', name, members, icon: chatIconPick, ...project });
   closeSheet('chatSheet');
 };
+$('chatProject').onchange = () => { $('chatProjectNew').hidden = $('chatProject').value !== 'neu'; };
 $('chatDelete').onclick = () => {
   if (chatEdit && confirm('Diesen Chat mit Verlauf und Aufgaben löschen? Dateien bleiben.')) {
     send({ type: 'chat_delete', chatId: chatEdit });
@@ -803,11 +839,12 @@ function renderHeader() {
   $('chatIcon').textContent = currentChat()?.icon || '🦉';
   const sub = $('subtitle');
   const sky = constellation(chatMemberIds(), false);
-  if (state.busy && state.typing) {
+  if (state.busy && state.typing.length) {
+    const [one] = state.typing;
     sub.className = 'typing';
-    sub.style.setProperty('--typing', (COLORS[state.typing] || OTHER).fg);
-    const doing = state.activity[state.typing];
-    sub.innerHTML = `${sky}<span class="stext">${esc(agentName(state.typing))} ${esc(doing || 'schreibt')} …</span>`;
+    sub.style.setProperty('--typing', state.typing.length > 1 ? 'var(--accent)' : (COLORS[one] || OTHER).fg);
+    const doing = state.typing.length > 1 ? `${state.typing.map(agentName).join(' und ')} arbeiten` : `${agentName(one)} ${state.activity[one] || (state.drafts[one] ? 'schreibt' : 'denkt nach')}`;
+    sub.innerHTML = `${sky}<span class="stext">${esc(doing)} …</span>`;
     return;
   }
   sub.className = '';
@@ -816,6 +853,8 @@ function renderHeader() {
     return `<span class="${a.ready ? '' : 'off'}">${esc(a.name)}</span>`;
   });
   names.push(esc(state.settings?.userName || 'Du'));
+  const project = currentProject();
+  if (project) names[0] = `📁 ${esc(project.name)} · ${names[0]}`;
   sub.innerHTML = `${sky}<span class="stext">${names.join(', ')}</span>`;
 }
 // Wer leitet: gewähltes Mitglied, sonst Claude, sonst das nächste aktive (wie leadAgent in agents.js)
@@ -840,12 +879,12 @@ function renderList(forceScroll) {
   const stick = forceScroll || nearBottom();
   const items = state.messages.slice();
   for (const [id, text] of Object.entries(state.drafts)) items.push({ author: id, text, kind: 'chat', ts: Date.now(), draft: true });
-  if (state.busy && state.typing && !state.drafts[state.typing]) items.push({ author: state.typing, kind: 'chat', ts: Date.now(), typing: true });
+  if (state.busy) for (const id of state.typing) if (!state.drafts[id]) items.push({ author: id, kind: 'chat', ts: Date.now(), typing: true });
   if (state.search) return renderSearch(list);
   if (!items.length) {
     const members = chatMemberIds();
     list.innerHTML = `<div class="sky">${constellation(members, true)}<h2>${esc(currentChat()?.name || 'Trio')}</h2><p>${members.length
-      ? 'Tippe einen Stern an, um ihn direkt anzusprechen, oder schreib an alle. Wischen nach rechts antwortet, doppelt tippen vergibt einen Stern.'
+      ? currentProject() ? `Dieser Chat gehört zum Projekt „${esc(currentProject().name)}“. Tippe einen Stern an, um ihn direkt anzusprechen.` : 'Freier Chat ohne Projekt: Schreib einfach los. Soll mehr daraus werden, sag „Mach daraus ein Projekt“.'
       : 'Noch keine KI in diesem Chat. Tippe oben auf den Namen, um jemanden dazuzuholen.'}</p><div class="qrow">${members.length ? QUICK.slice(0, 3).map((q, i) => `<button class="qbtn" type="button" data-quick="${i}">${q.icon} ${esc(q.label)}</button>`).join('') : ''}</div></div>`;
     return;
   }
@@ -953,7 +992,7 @@ function bubbleHtml(m, first, last) {
   const cls = ['row', mine ? 'me' : 'ai', first ? 'first' : '', last ? 'last' : ''].filter(Boolean).join(' ');
   let body;
   if (m.typing) {
-    body = `<span class="dots" style="color:${c.fg}"><i></i><i></i><i></i></span>`;
+    body = `<span class="dots" style="color:${c.fg}"><i></i><i></i><i></i></span>${state.activity[m.author] ? `<span class="doing">${esc(state.activity[m.author])}</span>` : ''}`;
   } else {
     body = render(m.text);
     if (m.draft) body = /<\/p>$/.test(body) ? body.replace(/<\/p>$/, '<span class="cursor"></span></p>') : body + '<span class="cursor"></span>';
@@ -963,10 +1002,20 @@ function bubbleHtml(m, first, last) {
   const name = !mine && first ? `<div class="name" style="color:${c.fg}">${sparkSvg(c.fg)}${esc(agentName(m.author))}</div>` : '';
   const reacts = m.reactions?.length ? `<div class="reacts">${m.reactions.map(esc).join('')}</div>` : '';
   const meta = m.typing || m.draft ? '' : `<span class="meta${body ? '' : ' static'}">${time(m.ts)}</span>`;
-  body = filesHtml(m.files) + body;
+  body = stepsHtml(m) + filesHtml(m.files) + body;
   const avatar = mine ? '' : last ? `<div class="avatar" style="background:${c.bg};color:${c.fg}">${c.icon}</div>` : '<div class="avatar spacer"></div>';
   return `<div class="${cls}${reacts ? ' reacted' : ''}"${m.id ? ` data-id="${m.id}"` : ''}>${m.id ? '<span class="swipe" aria-hidden="true">↩</span>' : ''}${avatar}<div class="bubble${m.typing ? ' typing' : ''}">${name}${body}${meta}${reacts}</div></div>`;
 }
+/** Was die KI für die Antwort getan hat – zugeklappt, damit die Antwort im Vordergrund steht. */
+function stepsHtml(m) {
+  if (!m.steps?.length) return '';
+  const n = m.steps.length;
+  return `<details class="steps" data-steps="${m.id}"${state.openSteps.has(m.id) ? ' open' : ''}><summary>${n === 1 ? '1 Arbeitsschritt' : `${n} Arbeitsschritte`}</summary><ul>${m.steps.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></details>`;
+}
+$('list').addEventListener('toggle', (e) => {
+  const id = Number(e.target.dataset?.steps);
+  if (id) state.openSteps[e.target.open ? 'add' : 'delete'](id);
+}, true);
 function updateNewBadge() { $('newBadge').hidden = !state.unseen; $('newBadge').textContent = state.unseen; }
 // Bilder und Videos laden nach: unten bleiben, wenn man unten war.
 ['load', 'loadedmetadata'].forEach((type) => $('list').addEventListener(type, (e) => {
@@ -1079,11 +1128,12 @@ $('actionSheet').addEventListener('click', async (e) => {
 
 // ---------- Schnellaktionen (✦ neben dem Eingabefeld)
 const QUICK = [
-  { icon: '✨', label: 'Zusammenfassen', hint: 'Was ist entschieden, was ist offen?', who: ['claude'], text: (w) => `@${w} Fass den Chat bisher in höchstens fünf Punkten zusammen: Was ist entschieden, was ist offen, wer ist dran?` },
-  { icon: '💡', label: 'Ideen sammeln', hint: 'Jede KI bringt eine neue Idee', all: true, text: () => '@alle Jeder bitte eine neue Idee in zwei Sätzen – keine Wiederholungen.' },
-  { icon: '🔍', label: 'Gegencheck', hint: 'Die letzte Antwort kritisch prüfen', who: ['grok'], text: (w) => `@${w} Prüf die letzte Antwort kritisch: Was fehlt, was ist riskant, was geht einfacher?` },
+  { icon: '🧭', label: 'Alle fragen, eine Empfehlung', hint: 'Jede KI urteilt für sich, dann das Fazit', all: true, text: () => '@alle Beurteilt unabhängig voneinander: ' },
+  { icon: '✨', label: 'Zusammenfassen', hint: 'Was ist entschieden, was ist offen?', who: ['claude'], text: (w) => `@${w} Fass den Chat bisher in höchstens fünf Punkten zusammen: Was ist entschieden, was ist offen, was soll ich als Nächstes tun?` },
+  { icon: '🔍', label: 'Gegencheck', hint: 'Die letzte Antwort kritisch prüfen', who: ['grok'], text: (w) => `@${w} Prüf die letzte Antwort kritisch: Was stimmt nicht, was fehlt, was geht einfacher?` },
+  { icon: '🪄', label: 'Einfacher erklären', hint: 'Ohne Fachbegriffe, mit Beispiel', who: ['claude', 'chatgpt'], text: (w) => `@${w} Erklär die letzte Antwort noch einmal ganz einfach, ohne Fachbegriffe und mit einem Beispiel.` },
+  { icon: '📁', label: 'Projekt daraus machen', hint: 'Aus diesem Gespräch, mit oder ohne Repo', free: true, who: ['claude', 'chatgpt'], text: (w) => `@${w} Mach aus diesem Chat ein Projekt. Repository: keins (oder: vorhandenes / neues).` },
   { icon: '📋', label: 'Was ist offen?', hint: 'Aufgaben und Fragen auflisten', who: ['claude', 'chatgpt'], text: (w) => `@${w} Welche Aufgaben und Fragen sind gerade offen, und wer ist jeweils dran?` },
-  { icon: '🧒', label: 'Kindgerecht?', hint: 'Für 2- bis 7-Jährige prüfen', who: ['chatgpt'], text: (w) => `@${w} Ist das für Kinder von 2 bis 7 Jahren verständlich, ruhig und sicher? Was würdest du ändern?` },
 ];
 function quickTarget(q) {
   const members = chatMemberIds();
@@ -1111,7 +1161,7 @@ $('quickBtn').onclick = () => {
   const box = $('quickBox');
   if (!box.hidden) { box.hidden = true; return; }
   hideMentions();
-  box.innerHTML = QUICK.map((q, i) => `<button type="button" data-quick="${i}"><span class="qi">${q.icon}</span><span>${esc(q.label)}<span class="qt2">${esc(q.hint)}</span></span><small>${q.all ? '@alle' : '@' + esc(quickTarget(q))}</small></button>`).join('');
+  box.innerHTML = QUICK.map((q, i) => (q.free && currentProject() ? '' : `<button type="button" data-quick="${i}"><span class="qi">${q.icon}</span><span>${esc(q.label)}<span class="qt2">${esc(q.hint)}</span></span><small>${q.all ? '@alle' : '@' + esc(quickTarget(q))}</small></button>`)).join('');
   box.hidden = false;
 };
 $('quickBox').addEventListener('pointerdown', (e) => e.preventDefault());
@@ -1573,6 +1623,31 @@ function grokPollTick(force) {
 window.addEventListener('trio:resume', () => setTimeout(() => grokPollTick(true), 800));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(() => grokPollTick(true), 800); });
 
+const EFFORT_LABELS = [['low', 'Schnell'], ['auto', 'Normal (Standard des Modells)'], ['high', 'Gründlich (empfohlen)'], ['xhigh', 'Maximal (langsam, teurer)']];
+const TABS = [['team', 'Team'], ['projekt', 'Projekte'], ['ablauf', 'Ablauf'], ['mehr', 'Mehr']];
+function projectsCard() {
+  const chatsOf = (id) => state.chats.filter((c) => c.projectId === id).map((c) => c.name).join(', ');
+  return `<div class="card"><h3>Projekte <small>${state.projects.length || 'noch keine'}</small></h3>
+    <div class="hint">Neue Chats sind frei und wissen nichts von Projekten. Ein Projekt wählst du im Chat (oben auf den Namen tippen) oder du sagst „Mach daraus ein Projekt“.</div>
+    ${state.projects.map((p) => `<details class="agent-more" data-agent-more="projekt-${p.id}"${state.openAgents?.has(`projekt-${p.id}`) ? ' open' : ''}><summary>📁 ${esc(p.name)}${p.repo ? ` <small class="hint">${esc(p.repo)}</small>` : ''}</summary>
+      <label class="lbl">Name</label><input class="field" data-project="${p.id}" data-field="name" value="${esc(p.name)}" maxlength="60">
+      <label class="lbl">Worum geht es? (sehen die KIs in diesen Chats)</label><textarea class="field" data-project="${p.id}" data-field="description" data-limit="project" rows="4">${esc(p.description)}</textarea>${countHint(p.description, 'project')}
+      <label class="lbl">GitHub-Repository <small>(kann leer bleiben)</small></label><input class="field" data-project="${p.id}" data-field="repo" value="${esc(p.repo)}" placeholder="besitzer/name" autocapitalize="off" spellcheck="false">
+      <div class="hint">Chats: ${esc(chatsOf(p.id)) || 'keine'}</div>
+      <button class="secondary danger" data-project-del="${p.id}" style="width:100%;margin:10px 0">Projekt löschen</button>
+    </details>`).join('')}
+    <button class="secondary" id="projectAdd" style="width:100%;margin-top:10px">＋ Neues Projekt</button>
+  </div>`;
+}
+function memoryCard() {
+  const by = (id) => (id === 'mensch' ? state.settings.userName || 'dir' : agentName(id));
+  return `<div class="card"><h3>Gedächtnis</h3>
+    <div class="hint">Das wissen alle KIs dauerhaft. Sie ergänzen es selbst, du kannst alles löschen. Einträge mit 📁 gelten nur in diesem Projekt.</div>
+    <div class="inline" style="margin:8px 0"><input class="field" id="memoryText" maxlength="${state.limits?.memory || 500}" placeholder="z. B. Ich teste nur am iPhone"><button class="secondary" id="memoryAdd">Merken</button></div>
+    ${state.projects.length ? `<select class="field" id="memoryProject" aria-label="Wo gilt das?"><option value="">Gilt überall</option>${state.projects.map((p) => `<option value="${p.id}">Nur im Projekt ${esc(p.name)}</option>`).join('')}</select>` : ''}
+    ${state.memory.map((e) => `<div class="mem"><span>${esc(e.text)}<small>${e.projectId ? `📁 ${esc(state.projects.find((p) => p.id === e.projectId)?.name || '')} · ` : ''}von ${esc(by(e.author))}, ${new Date(e.ts).toLocaleDateString('de-DE')}</small></span><button class="x" data-memory-del="${e.id}" aria-label="Eintrag löschen">×</button></div>`).join('') || '<div class="hint">Noch leer.</div>'}
+  </div>`;
+}
 function countHint(text, limit) {
   const max = state.limits?.[limit];
   if (!max) return '';
@@ -1583,9 +1658,10 @@ function renderPreview(m) {
   const block = (title, text) => `<div class="card"><h3>${title}</h3><pre class="ctx">${esc(text)}</pre></div>`;
   const facts = [
     m.active ? null : 'Gerade nicht aktiv in diesem Chat',
+    m.project ? `Projekt: ${m.project}` : 'Freier Chat, kein Projekt',
     `Modell: ${m.model || '–'}`,
     `Leitung: ${m.lead}`,
-    !m.github ? 'GitHub nicht verbunden' : m.canWrite ? 'Darf Code ändern' : 'Darf keinen Code ändern, nur lesen',
+    !m.github ? 'GitHub nicht verbunden' : !m.repo ? 'GitHub verbunden, kein Repository' : m.canWrite ? 'Darf Code ändern' : 'Darf keinen Code ändern, nur lesen',
     m.sees ? 'Sieht Bilder' : 'Sieht keine Bilder',
     `Umfang: ${(m.system.length + m.transcript.length).toLocaleString('de-DE')} Zeichen`,
     m.attachments.length ? `Neue Anhänge: ${m.attachments.join(', ')}` : null,
@@ -1607,6 +1683,7 @@ function renderSettings() {
   const callbackTyped = document.getElementById('chatgptCallback')?.value;
   const freeSlot = state.order.find((id) => state.agents[id].slot > 1 && !s.agents[id].enabled);
   const lastVenice = [...state.order].reverse().find((id) => state.agents[id].dynamicName && visibleAgent(id));
+  state.openAgents ||= new Set(state.order.filter((id) => !state.agents[id].ready));
   const agentCards = state.order.filter(visibleAgent).map((id) => {
     const a = state.agents[id], cfg = s.agents[id], c = COLORS[id] || OTHER;
     const models = state.models[a.dynamicName ? 'venice' : id];
@@ -1620,11 +1697,12 @@ function renderSettings() {
       : cfg.authType === 'chatgpt' ? chatgptBlock(a)
       : cfg.authType === 'session' ? grokBlock(a)
       : cfg.authType === 'venice' ? credentialBlock('venice', 'Venice-API-Key (gilt für alle drei)', 'Venice-Key einfügen', 'https://venice.ai/settings/api', false) +
-        '<div class="hint">Über Venice laufen Text und Werkzeuge wie Aufgaben und GitHub. Claudes Skills und Code-Sandbox sowie ChatGPTs Bilder gibt es dort nicht – dafür „API-Key“ oder das Abo wählen.</div>'
+        '<div class="hint">Über Venice laufen Text, Bilder ansehen, Dokumente lesen, Websuche und alle Trio-Werkzeuge. Claudes Skills und Code-Sandbox sowie ChatGPTs Bilder gibt es dort nicht.</div>'
       : credentialBlock(a.provider, 'API-Key', a.keyHint, a.keyUrl, false);
     return `<div class="card">
       <h3><span class="avatar" style="width:28px;height:28px;font-size:13px;background:${c.bg};color:${c.fg}">${c.icon}</span>${esc(a.name)} <small>${esc(a.providerLabel)} · ${esc(a.authStatus)}</small></h3>
       ${extra ? `<button class="secondary danger" data-remove-venice="${id}">Entfernen</button>` : `<div class="switch"><span>Im Chat aktiv</span><input type="checkbox" data-agent="${id}" data-field="enabled" ${cfg.enabled ? 'checked' : ''} aria-label="${esc(a.name)} aktiv"></div>`}
+      <details class="agent-more" data-agent-more="${id}"${state.openAgents.has(id) ? ' open' : ''}><summary>Zugang, Modell und Rolle</summary>
       ${extra ? '' : authSelect}
       ${cred}
       <label class="lbl">Modell${a.dynamicName ? ' <small>(der Name im Chat passt sich an)</small>' : ''}</label>
@@ -1635,10 +1713,14 @@ function renderSettings() {
       <datalist id="models-${id}">${(models?.models || []).map((m) => `<option value="${esc(m)}">`).join('')}</datalist>
       ${models?.error ? `<div class="hint danger">${esc(models.error)}</div>` : models?.models?.length && !(a.dynamicName && models.info) ? `<div class="hint">${models.models.length} Modelle gefunden – tipp ins Feld, um zu wählen.</div>` : ''}
       ${a.visionKnown && !a.vision ? '<div class="hint danger">Dieses Modell sieht keine Bilder. Für Fotos und Screenshots ein anderes wählen.</div>' : ''}
+      <label class="lbl">Wie gründlich nachdenken?</label>
+      <select class="field" data-agent="${id}" data-field="effort">${EFFORT_LABELS.map(([v, l]) => `<option value="${v}" ${cfg.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      ${a.thinks ? '' : '<div class="hint">Bei diesem Modell lässt sich das nicht einstellen.</div>'}
       <label class="lbl">Rolle im Team</label>
       <textarea class="field" data-agent="${id}" data-field="role" data-limit="role" rows="3">${esc(cfg.role)}</textarea>${countHint(cfg.role, 'role')}
       <div class="switch" style="margin-top:12px"><span>Darf Code ändern<br><small class="hint">Pull Requests im GitHub-Repo. Lesen dürfen alle.</small></span><input type="checkbox" data-agent="${id}" data-field="canWrite" ${cfg.canWrite ? 'checked' : ''} aria-label="${esc(a.name)} darf Code ändern"></div>
       <button class="secondary" data-preview="${id}" style="width:100%;margin-top:12px">Was sieht ${esc(a.name)}?</button>
+      </details>
       ${addVenice}
     </div>`;
   }).join('');
@@ -1646,36 +1728,49 @@ function renderSettings() {
   const usageRows = state.order.filter(visibleAgent).map((id) => {
     const u = state.usage[id] || { today: {}, month: {} };
     const k = (n) => n ? (n / 1000).toFixed(n < 10000 ? 1 : 0) + 'k' : '0';
-    return `<tr><td>${esc(state.agents[id].name)}</td><td>${k(u.today.input)} / ${k(u.today.output)}</td><td>${k(u.month.input)} / ${k(u.month.output)}</td></tr>`;
+    const cell = (sum) => `<td>${k(sum.input)} / ${k(sum.output)}${sum.cost ? `<br><small>≈ ${sum.cost.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $</small>` : ''}</td>`;
+    return `<tr><td>${esc(state.agents[id].name)}</td>${cell(u.today)}${cell(u.month)}</tr>`;
   }).join('');
 
+  const panel = (key, html) => `<section data-panel="${key}"${state.settingsTab === key ? '' : ' hidden'}>${html}</section>`;
+  const typedMemory = document.getElementById('memoryText')?.value;
   $('settingsBody').innerHTML = `
-    <div class="card"><h3>Du und das Projekt</h3>
+    <div class="tabbar" role="tablist">${TABS.map(([key, label]) => `<button type="button" role="tab" data-settings-tab="${key}" aria-selected="${state.settingsTab === key}">${label}</button>`).join('')}</div>
+    ${panel('team', agentCards)}
+    ${panel('projekt', `
+    <div class="card"><h3>Du</h3>
       <label class="lbl">Dein Name im Chat</label><input class="field" data-key="userName" value="${esc(s.userName)}" placeholder="Dein Vorname" maxlength="40">
-      <label class="lbl">Worum geht es? (sehen alle KIs)</label><textarea class="field" data-key="project" data-limit="project" rows="4">${esc(s.project)}</textarea>${countHint(s.project, 'project')}
+      <label class="lbl">Wie sollen die KIs mit dir schreiben?</label><textarea class="field" data-key="style" data-limit="style" rows="4">${esc(s.style)}</textarea>${countHint(s.style, 'style')}
     </div>
-    ${agentCards}
-    <div class="card"><h3>GitHub <small>optional</small></h3>
-      <label class="lbl">Repository</label><input class="field" data-key="githubRepo" value="${esc(s.githubRepo)}" placeholder="name/repo" autocapitalize="off" spellcheck="false">
+    ${projectsCard()}
+    ${memoryCard()}
+    <div class="card"><h3>GitHub <small>${state.credentials?.github?.set ? 'verbunden' : 'nicht nötig, aber möglich'}</small></h3>
+      <div class="hint">Verbinden reicht: Die KIs können dann auf Wunsch deine Repositorys auflisten und lesen. Ändern können sie nur das Repository des Projekts, zu dem der Chat gehört.</div>
       ${credentialBlock('github', 'Zugangs-Token', 'github_pat_…', 'https://github.com/settings/personal-access-tokens/new', false)}
-      <div class="hint">Am besten ein „Fine-grained token“ nur für dieses Repo mit Lese- und Schreibrecht für <b>Contents</b> und <b>Pull requests</b> sowie Leserecht für <b>Actions</b> (damit die KIs Testergebnisse sehen). Änderungen kommen als Pull Request nach <b>dev</b>, wenn es den Branch gibt, sonst zum Haupt-Branch. Die Regeln aus <b>AGENTS.md</b> lesen alle KIs mit.</div>
+      <div class="hint">Am besten ein „Fine-grained token“ nur für die Repositorys, die die KIs sehen sollen, mit Lese- und Schreibrecht für <b>Contents</b> und <b>Pull requests</b> sowie Leserecht für <b>Actions</b> (damit die KIs Testergebnisse sehen). Neue Repositorys anlegen geht nur mit einem Token für alle Repositorys und dem Schreibrecht <b>Administration</b>. Änderungen kommen als Pull Request nach <b>dev</b>, wenn es den Branch gibt, sonst zum Haupt-Branch. Die Regeln aus <b>AGENTS.md</b> lesen alle KIs mit.</div>
     </div>
+    `)}
+    ${panel('ablauf', `
     <div class="card"><h3>Ablauf</h3>
       <label class="lbl">Wer leitet und antwortet, wenn du niemanden mit @ ansprichst?</label>
-      <select class="field" data-key="responders"><option value="alle" ${s.responders === 'alle' ? 'selected' : ''}>Alle nacheinander</option>${state.order.filter(visibleAgent).map((id) => `<option value="${id}" ${s.responders === id ? 'selected' : ''}>${esc(state.agents[id].name)}</option>`).join('')}</select>
+      <select class="field" data-key="responders"><option value="alle" ${s.responders === 'alle' ? 'selected' : ''}>Alle, dann ein Fazit</option>${state.order.filter(visibleAgent).map((id) => `<option value="${id}" ${s.responders === id ? 'selected' : ''}>${esc(state.agents[id].name)}</option>`).join('')}</select>
+      <div class="switch" style="margin-top:14px"><span>Zweite KI prüft Code<br><small class="hint">Bei jedem neuen Pull Request, einmal. Kostet zwei Antworten mehr.</small></span><input type="checkbox" data-key="codeReview" ${s.codeReview ? 'checked' : ''} aria-label="Zweite KI prüft Code"></div>
       <label class="lbl">Höchstens so viele KI-Antworten am Stück</label><input class="field" type="number" min="1" max="20" data-key="maxTurns" data-number value="${s.maxTurns}">
-      <label class="lbl">Höchstlänge einer Antwort (Tokens)</label><input class="field" type="number" min="256" max="32000" step="256" data-key="maxTokens" data-number value="${s.maxTokens}">
-      <div class="hint">Nur die Leitung verteilt Arbeit an andere. Ist sie ausgeschaltet, übernimmt das nächste aktive Mitglied. Wer Code ändern darf, bekommt mindestens 16.000 Tokens, damit Änderungen nicht abbrechen. Das Limit schützt vor endlosen Diskussionen und hohen Kosten. Während die KIs schreiben, wird der Senden-Knopf zum Stopp-Knopf.</div>
+      <label class="lbl">Höchstlänge einer Antwort (Tokens)</label><input class="field" type="number" min="8000" max="64000" step="1000" data-key="maxTokens" data-number value="${s.maxTokens}">
+      <div class="hint">Nur die Leitung verteilt Arbeit an andere. Ist sie ausgeschaltet, übernimmt das nächste aktive Mitglied. Das Nachdenken zählt zur Antwortlänge, deshalb sind mindestens 8.000 Tokens nötig; wer Code ändern darf, bekommt mindestens 32.000. Bezahlt wird nur, was wirklich geschrieben wird. Die Grenze bei den Antworten schützt vor endlosen Diskussionen. Während die KIs schreiben, wird der Senden-Knopf zum Stopp-Knopf.</div>
     </div>
     ${approvalsCard()}
+    `)}
+    ${panel('mehr', `
     ${filesCard()}
     <div class="card"><h3>Verbrauch <small>Tokens rein / raus</small></h3>
       <table class="usage"><tr><th></th><th>Heute</th><th>30 Tage</th></tr>${usageRows}</table>
-      <div class="hint">Die genauen Kosten siehst du in den Konsolen der Anbieter. Dort kannst du auch ein Monatslimit setzen.</div>
+      <div class="hint">Dollar-Beträge sind aus den Venice-Preisen geschätzt, ohne Websuche und Bilder. Genaue Kosten und Monatslimits findest du in den Konsolen der Anbieter.</div>
     </div>
     <div class="card"><h3>Chat</h3>
       <div class="inline"><button class="secondary danger" id="clearChat">Diesen Chat leeren</button><button class="secondary" id="logout">Abmelden</button></div>
-    </div>`;
+    </div>`)}`;
+  if (typedMemory) document.getElementById('memoryText').value = typedMemory;
 
   if (callbackTyped && document.getElementById('chatgptCallback')) document.getElementById('chatgptCallback').value = callbackTyped;
   for (const [name, value] of Object.entries(typed)) {
@@ -1685,6 +1780,10 @@ function renderSettings() {
   if (focus) document.querySelector(`[data-key="${focus}"],[data-cred-input="${focus}"]`)?.focus();
 }
 
+$('settingsBody').addEventListener('toggle', (e) => {
+  const id = e.target.dataset?.agentMore;
+  if (id) state.openAgents[e.target.open ? 'add' : 'delete'](id);
+}, true);
 $('settingsBody').addEventListener('input', (e) => {
   const el = e.target;
   if (el.dataset.limit && el.nextElementSibling?.dataset.count !== undefined) el.nextElementSibling.outerHTML = countHint(el.value, el.dataset.limit);
@@ -1692,8 +1791,10 @@ $('settingsBody').addEventListener('input', (e) => {
 $('settingsBody').addEventListener('change', (e) => {
   const el = e.target;
   if (el.dataset.limit && el.value.length > state.limits?.[el.dataset.limit]) return; // Hinweis steht unter dem Feld
-  if (el.dataset.key) {
-    const value = el.dataset.number !== undefined ? Number(el.value) : el.value;
+  if (el.dataset.project) {
+    send({ type: 'project_update', id: Number(el.dataset.project), project: { [el.dataset.field]: el.value } });
+  } else if (el.dataset.key) {
+    const value = el.type === 'checkbox' ? el.checked : el.dataset.number !== undefined ? Number(el.value) : el.value;
     send({ type: 'settings', settings: { [el.dataset.key]: value } });
   } else if (el.dataset.approval) {
     send({ type: 'settings', settings: { approvals: { [el.dataset.approval]: el.value } } });
@@ -1719,6 +1820,20 @@ $('settingsBody').addEventListener('click', (e) => {
   if (addV) { send({ type: 'settings', chatId: state.chatId, settings: { agents: { [addV.dataset.addVenice]: { enabled: true, model: '' } } } }); return; }
   const remV = e.target.closest('[data-remove-venice]');
   if (remV) { send({ type: 'settings', settings: { agents: { [remV.dataset.removeVenice]: { enabled: false } } } }); return; }
+  const tab = e.target.closest('[data-settings-tab]');
+  if (tab) { state.settingsTab = tab.dataset.settingsTab; renderSettings(); $('settingsBody').scrollTop = 0; return; }
+  if (e.target.id === 'memoryAdd') {
+    const field = $('memoryText');
+    const text = field.value.trim();
+    field.value = '';
+    if (text) send({ type: 'memory_add', text, projectId: Number(document.getElementById('memoryProject')?.value) || undefined });
+    return;
+  }
+  if (e.target.id === 'projectAdd') { closeSheet('settingsSheet'); openChatSheet(null); $('chatProject').value = 'neu'; $('chatProject').onchange(); return; }
+  const pdel = e.target.closest('[data-project-del]');
+  if (pdel) { if (confirm('Projekt löschen? Seine Chats bleiben als freie Chats, sein Gedächtnis wird gelöscht. Das Repository auf GitHub bleibt.')) send({ type: 'project_delete', id: Number(pdel.dataset.projectDel) }); return; }
+  const forget = e.target.closest('[data-memory-del]');
+  if (forget) { if (confirm('Eintrag aus dem Gedächtnis löschen?')) send({ type: 'memory_delete', id: Number(forget.dataset.memoryDel) }); return; }
   const preview = e.target.closest('[data-preview]');
   if (preview) { send({ type: 'context_preview', agent: preview.dataset.preview, chatId: state.chatId }); return; }
   const models = e.target.closest('[data-models]');

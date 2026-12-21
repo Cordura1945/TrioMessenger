@@ -6,13 +6,14 @@
 //
 // AIRequest = {
 //   system, messages, tools?, maxTokens?, signal?,
+//   effort?,    // Denkstufe: 'low' | 'auto' | 'high' | 'xhigh' (auto = Standard des Modells)
 //   state?      // gespeicherter Zustand des Clients aus der letzten Runde (z. B. Container-ID)
 // }
 // AIResponse = {
 //   text,
 //   toolCalls: [{ id, name, args }],   // eigene Werkzeuge (Aufgaben, GitHub …)
 //   files: [{ filename, mimeType, bytes }],   // von der KI erzeugte Dateien (Code, Skills, Bilder)
-//   usage: { input, output },
+//   usage: { input, output, cached?, cacheWrite? },   // cached/cacheWrite sind Teil von input
 //   stop,
 //   raw?,       // anbieterspezifische Antwort für die nächste Werkzeug-Runde
 //   state?,     // neuer Zustand zum Speichern
@@ -102,4 +103,7 @@ export const isPdf = (mime) => mime === 'application/pdf';
 
 const TEXT_MIME = /^(text\/|application\/(json|xml|javascript|x-yaml|yaml|x-sh|sql))/;
 const TEXT_EXT = /\.(txt|md|markdown|csv|tsv|json|ya?ml|xml|html?|css|js|mjs|ts|tsx|jsx|swift|kt|py|rb|go|rs|java|c|h|cpp|sh|sql|toml|ini|log)$/i;
+const DOCUMENT = /\.(pdf|epub|docx|pptx|xlsx?)$/i;
+/** Dokumente, die Anbieter selbst auslesen können. */
+export const isDocument = (name, mime) => DOCUMENT.test(name || '') || isPdf(mime);
 export const isTextFile = (name, mime) => TEXT_MIME.test(mime || '') || TEXT_EXT.test(name || '');

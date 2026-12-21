@@ -3,6 +3,8 @@
 import { AIClient } from './client.js';
 import { parseArgs, readServerSentEvents, request, requestJson } from './http.js';
 
+const CHAT_RETRIES = 2;
+
 export class OpenAICompatibleClient extends AIClient {
   /**
    * @param {object} o
@@ -40,14 +42,15 @@ export class OpenAICompatibleClient extends AIClient {
 
   async sendMessage(req) {
     const { url, headers } = await this.#target('/chat/completions');
-    const data = await requestJson(this.provider, this.fetchImpl, url, { headers, body: this.#body(req, false), signal: req.signal });
+    const data = await requestJson(this.provider, this.fetchImpl, url, { headers, body: this.#body(req, false), signal: req.signal, retries: CHAT_RETRIES });
     const choice = data.choices?.[0] || {};
     const message = choice.message || {};
     return {
       text: (typeof message.content === 'string' ? message.content : '').trim(),
       toolCalls: (message.tool_calls || []).map((c) => ({ id: c.id, name: c.function?.name, args: parseArgs(c.function?.arguments) })),
-      usage: { input: data.usage?.prompt_tokens || 0, output: data.usage?.completion_tokens || 0 },
+      usage: readUsage(data.usage),
       stop: choice.finish_reason,
+      raw: reasoningOf(message),
     };
   }
 
@@ -57,12 +60,14 @@ export class OpenAICompatibleClient extends AIClient {
       headers: { accept: 'text/event-stream', ...headers },
       body: this.#body(req, true),
       signal: req.signal,
+      retries: CHAT_RETRIES,
     });
 
     let text = '';
     let stop = null;
-    const usage = { input: 0, output: 0 };
+    let usage = readUsage();
     const calls = [];
+    const thinking = { content: '', details: [], signature: null };
     for await (const { data } of readServerSentEvents(response)) {
       if (data === '[DONE]') break;
       let chunk;
@@ -72,10 +77,7 @@ export class OpenAICompatibleClient extends AIClient {
         continue;
       }
       if (chunk.error) throw new Error(`${this.provider}: ${chunk.error.message || 'Fehler im Stream'}`);
-      if (chunk.usage) {
-        usage.input = chunk.usage.prompt_tokens || usage.input;
-        usage.output = chunk.usage.completion_tokens || usage.output;
-      }
+      if (chunk.usage) usage = readUsage(chunk.usage);
       const choice = chunk.choices?.[0];
       if (!choice) continue;
       const delta = choice.delta || {};
@@ -83,6 +85,9 @@ export class OpenAICompatibleClient extends AIClient {
         text += delta.content;
         yield { type: 'text', delta: delta.content };
       }
+      if (delta.reasoning_content) thinking.content += delta.reasoning_content;
+      if (delta.thought_signature) thinking.signature = delta.thought_signature;
+      for (const part of delta.reasoning_details || []) mergeDetail(thinking.details, part);
       for (const part of delta.tool_calls || []) {
         const index = part.index ?? calls.length;
         const call = (calls[index] ||= { id: '', name: '', json: '' });
@@ -100,6 +105,7 @@ export class OpenAICompatibleClient extends AIClient {
         toolCalls: calls.filter(Boolean).map((c, i) => ({ id: c.id || `call_${i}`, name: c.name, args: parseArgs(c.json) })),
         usage,
         stop,
+        raw: reasoningOf({ reasoning_content: thinking.content, reasoning_details: thinking.details, thought_signature: thinking.signature }),
       },
     };
   }
@@ -111,6 +117,42 @@ export class OpenAICompatibleClient extends AIClient {
   }
 }
 
+/** Verbrauch; der zwischengespeicherte Teil der Eingabe ist billiger und wird getrennt gezählt. */
+function readUsage(u) {
+  return {
+    input: u?.prompt_tokens || 0,
+    output: u?.completion_tokens || 0,
+    cached: u?.prompt_tokens_details?.cached_tokens || 0,
+    cacheWrite: u?.prompt_tokens_details?.cache_creation_input_tokens || 0,
+  };
+}
+
+/**
+ * Denkschritte für die nächste Werkzeug-Runde. Sie müssen unverändert zurück,
+ * sonst fängt das Modell nach jedem Werkzeug wieder von vorn an zu denken.
+ */
+function reasoningOf(message) {
+  const reasoning = {};
+  if (message.reasoning_details?.length) reasoning.reasoning_details = message.reasoning_details;
+  else if (message.reasoning_content) reasoning.reasoning_content = message.reasoning_content;
+  if (message.thought_signature) reasoning.thought_signature = message.thought_signature;
+  return Object.keys(reasoning).length ? { provider: 'chat', reasoning } : undefined;
+}
+
+/** Gestreamte Stücke eines Denkschritts zusammensetzen: Texte anhängen, alles andere übernehmen. */
+function mergeDetail(details, part) {
+  const last = part.index === undefined ? details.at(-1) : details.find((d) => d.index === part.index);
+  if (!last || last.type !== part.type) {
+    details.push({ ...part });
+    return;
+  }
+  for (const [key, value] of Object.entries(part)) {
+    if (value == null) continue;
+    if (['text', 'data', 'summary'].includes(key) && typeof value === 'string') last[key] = (last[key] || '') + value;
+    else last[key] = value;
+  }
+}
+
 /** Neutrales Format → OpenAI-Chat-Format. */
 export function toOpenAIMessages(system, messages) {
   const out = [{ role: 'system', content: system }];
@@ -118,7 +160,7 @@ export function toOpenAIMessages(system, messages) {
     if (m.role === 'user') {
       out.push({ role: 'user', content: m.content });
     } else if (m.role === 'assistant') {
-      const entry = { role: 'assistant', content: m.content || null };
+      const entry = { role: 'assistant', content: m.content || null, ...(m.raw?.provider === 'chat' ? m.raw.reasoning : {}) };
       if (m.toolCalls?.length) {
         entry.tool_calls = m.toolCalls.map((c) => ({
           id: c.id,

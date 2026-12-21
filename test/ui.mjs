@@ -22,9 +22,16 @@ for (const [name, value] of [['anthropic', 'sk-ant-test-1111'], ['openai', 'sk-t
   await page.click(`[data-cred-save="${name}"]`);
   await page.waitForFunction((n) => document.querySelector(`[data-cred-save="${n}"]`)?.closest('.card')?.querySelector('.pill.ok'), name);
 }
+const tab = (key) => page.click(`[data-settings-tab="${key}"]`);
+await tab('projekt');
 await page.fill('[data-key="userName"]', 'Florian');
 await page.locator('[data-key="userName"]').blur();
 await page.waitForTimeout(300);
+await page.fill('#memoryText', 'Florian testet nur am iPhone');
+await page.click('#memoryAdd');
+await page.waitForSelector('.mem');
+await page.screenshot({ path: `${out}/2a_projekt.png` });
+await tab('team');
 // Venice als viertes Mitglied: Key, einschalten, Modell aus der Liste → Name im Chat
 await page.fill('[data-cred-input="venice"]', 'venice-test-4444');
 await page.click('[data-cred-save="venice"]');
@@ -59,6 +66,7 @@ await page.screenshot({ path: `${out}/2d_vorschau.png` });
 await page.click('#contextSheet [data-close]');
 
 // Freigabe-Politik: Aufgaben sollen hier einmal nachfragen
+await tab('ablauf');
 await page.selectOption('[data-approval="tasks"]', 'ask');
 await page.waitForTimeout(300);
 await page.locator('[data-approval="tasks"]').scrollIntoViewIfNeeded();
@@ -138,6 +146,7 @@ await page.waitForSelector('#chatSheet:not([hidden])');
 await page.fill('#chatName', 'Grok solo');
 for (const id of ['chatgpt', 'venice', 'claude']) await page.uncheck(`#chatMembers [data-member="${id}"]`);
 await page.screenshot({ path: `${out}/12_neuer_chat.png` });
+if ((await page.inputValue('#chatProject')) !== '') throw new Error('Neuer Chat ist nicht frei');
 await page.click('#chatSave');
 await page.waitForFunction(() => document.querySelector('#tabs .tab.active')?.textContent.includes('Grok solo'));
 const soloChips = await page.evaluate(() => [...document.querySelectorAll('#chips .chip')].map((c) => c.textContent));
@@ -154,6 +163,26 @@ await page.click('#chatSave');
 await page.waitForFunction(() => [...document.querySelectorAll('.event')].some((e) => e.textContent.includes('Claude ist nicht mehr')));
 await page.screenshot({ path: `${out}/14_rausgeworfen.png` });
 console.log('Grok-Chat @-Leiste:', soloChips.join(' '));
+
+// Freien Chat mit einem neuen Projekt verbinden, in den Einstellungen ansehen
+await page.click('#chatTitle');
+await page.waitForSelector('#chatSheet:not([hidden])');
+await page.selectOption('#chatProject', 'neu');
+await page.fill('#newProjectName', 'Mondkarte');
+await page.fill('#newProjectText', 'Eine Mondkarte für Kinder');
+await page.fill('#newProjectRepo', 'florian/mond');
+await page.waitForTimeout(300);
+await page.locator('#chatProject').scrollIntoViewIfNeeded();
+await page.screenshot({ path: `${out}/15_projekt_waehlen.png` });
+await page.click('#chatSave');
+await page.waitForFunction(() => document.getElementById('subtitle').textContent.includes('📁 Mondkarte'));
+await page.click('#openSettings');
+await tab('projekt');
+await page.click('[data-agent-more="projekt-1"] summary');
+await page.locator('[data-agent-more="projekt-1"]').scrollIntoViewIfNeeded();
+await page.waitForTimeout(400);
+await page.screenshot({ path: `${out}/16_projekte.png` });
+await page.click('#settingsSheet [data-close]');
 
 const info = await page.evaluate(() => ({
   tabs: [...document.querySelectorAll('#tabs .tab')].map((t) => t.textContent),
