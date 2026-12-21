@@ -44,7 +44,8 @@ def simulator(geraet):
     """Neuester iPhone- oder iPad-Simulator."""
     alle = json.loads(lauf("xcrun", "simctl", "list", "devices", "available", "-j"))["devices"]
     stand = lambda name: tuple(int(n) for n in re.findall(r"\d+", name.rsplit("iOS", 1)[-1]))
-    for runtime in sorted((r for r in alle if "iOS" in r), key=stand, reverse=True):
+    wunsch = os.environ.get("LABOR_IOS", "")
+    for runtime in sorted((r for r in alle if f"iOS-{wunsch}" in r), key=stand, reverse=True):
         passend = [d for d in alle[runtime] if d["name"].startswith(geraet)]
         schlicht = [d for d in passend if re.fullmatch(r"iPhone \d+|iPad.*", d["name"])]
         if passend:
@@ -134,6 +135,8 @@ def main():
         raise
     finally:
         ende.set()
+    if os.environ.get("LABOR_LAUT"):  # nur im Selbsttest
+        print((ARBEIT / "fahrer.log").read_text(errors="replace")[-9000:])
     # Hat der Fahrer nie angefangen, steht der Grund in seinem Protokoll.
     grund = [z for z in (ARBEIT / "fahrer.log").read_text(errors="replace").splitlines() if re.search(r"error:|failed|Failure|cannot", z)][-15:]
     anfrage("/labor/ende", {"fahrer": "\n".join(grund)[:3000]}, schein)

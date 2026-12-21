@@ -16,6 +16,7 @@ ZIEL = pathlib.Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "selbsttest"
 ZIEL.mkdir(exist_ok=True)
 berichte, stand, protokoll, schluss, zeiten = [], [], [], [], []
 begonnen = time.time()
+suche = 0
 
 
 def element(bericht, art, text=""):
@@ -27,9 +28,14 @@ def naechster(nr, bericht):
 
     Die App zeigt das echte Trio. Deshalb wird hier nie auf „Anmelden“ getippt.
     """
+    global suche
+    nr -= suche
     if nr == 1:
         feld = element(bericht, "Passwortfeld")
-        return {"aktion": "schreiben", "text": "nur ein Test", "x": feld["x"], "y": feld["y"]} if feld else {"aktion": "ansehen"}
+        if feld or suche > 8:
+            return {"aktion": "schreiben", "text": "nur ein Test", "x": feld["x"], "y": feld["y"]}
+        suche += 1  # Die Seite lädt noch.
+        return {"aktion": "ansehen", "sekunden": 3}
     if nr == 2:
         return {"aktion": "schreiben", "text": "kurz", "loeschen": 12}
     return [{"aktion": "ziehen", "x": 200, "y": 600, "x2": 200, "y2": 200}, {"aktion": "neustart"}, {"aktion": "ende"}][nr - 3]
@@ -71,11 +77,12 @@ class Trio(http.server.BaseHTTPRequestHandler):
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Trio)
 threading.Thread(target=server.serve_forever, daemon=True).start()
-umgebung = {**os.environ, "LABOR_SERVER": f"http://127.0.0.1:{server.server_port}", "LABOR_AUFTRAG": "selbsttest"}
+umgebung = {**os.environ, "LABOR_SERVER": f"http://127.0.0.1:{server.server_port}", "LABOR_AUFTRAG": "selbsttest", "LABOR_LAUT": "1"}
 code = subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name("labor.py"))], env=umgebung).returncode
 (ZIEL / "berichte.json").write_text(json.dumps({"stand": stand, "berichte": berichte, "protokoll": protokoll, "schluss": schluss, "zeiten": [round(b - a, 1) for a, b in zip(zeiten, zeiten[1:])]}, ensure_ascii=False, indent=1))
 print((ZIEL / "berichte.json").read_text()[:20000])
-assert code == 0 and len(berichte) == 5, f"{len(berichte)} von 5 Schritten"
+assert code == 0 and len(berichte) == 5 + suche, f"{len(berichte)} Schritte"
 assert all(b["zustand"] == "vorne" for b in berichte), "App nicht im Vordergrund"
-assert element(berichte[0], "Passwortfeld"), "Passwortfeld nicht gefunden"
+geschrieben = [element(b, "Passwortfeld").get("wert", "") for b in berichte[suche + 1:suche + 3]]
+assert [len(w) for w in geschrieben] == [12, 4], f"Schreiben: {geschrieben}"
 print("Selbsttest bestanden")

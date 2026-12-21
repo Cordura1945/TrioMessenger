@@ -14,8 +14,7 @@ final class Fahrer: XCTestCase {
         continueAfterFailure = true
         nichtAufRuheWarten()
         app.launch()
-        Thread.sleep(forTimeInterval: 3)
-        var bericht = ansicht(nr: 0)
+        var bericht = ruhigeAnsicht(nr: 0)
         var stoerungen = 0
         while stoerungen < 8 {
             guard let befehl = senden(bericht) else {
@@ -63,7 +62,7 @@ final class Fahrer: XCTestCase {
         case "neustart":
             app.terminate()
             app.launch()
-            Thread.sleep(forTimeInterval: 2)
+            _ = ruhigeAnsicht(nr: 0)
         case "drehen": XCUIDevice.shared.orientation = XCUIDevice.shared.orientation.isLandscape ? .portrait : .landscapeLeft
         default: break
         }
@@ -72,6 +71,19 @@ final class Fahrer: XCTestCase {
     }
 
     // MARK: Ansicht
+
+    /// Nach dem Start: warten, bis sich nichts mehr ändert, höchstens etwa 15 Sekunden.
+    private func ruhigeAnsicht(nr: Int) -> [String: Any] {
+        var vorher = -1
+        for _ in 0..<7 {
+            Thread.sleep(forTimeInterval: 2)
+            let jetzt = ansicht(nr: nr)
+            let anzahl = (jetzt["elemente"] as? [[String: Any]])?.count ?? 0
+            if anzahl > 1 && anzahl == vorher || jetzt["zustand"] as? String == "beendet" { return jetzt }
+            vorher = anzahl
+        }
+        return ansicht(nr: nr)
+    }
 
     private func ansicht(nr: Int) -> [String: Any] {
         let laeuft = app.state == .runningForeground
@@ -108,7 +120,7 @@ final class Fahrer: XCTestCase {
             liste.append(["art": "Tastatur"])
             return
         }
-        if e.elementType == .statusBar { return }
+        if e.elementType == .statusBar || e.label.range(of: "rollbalken|scroll bar", options: [.regularExpression, .caseInsensitive]) != nil { return }
         let art = Self.bedienbar[e.elementType]
         let text = e.label.isEmpty ? (e.title.isEmpty ? e.identifier : e.title) : e.label
         let sichtbar = e.frame.width > 1 && e.frame.height > 1 && e.frame.intersects(flaeche)

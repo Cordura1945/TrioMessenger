@@ -23,10 +23,19 @@ permissions:
 jobs:
   labor:
     name: App im Simulator
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mac: macos-15, ios: '26' }
+          - { mac: macos-15, ios: '18' }
+          - { mac: macos-26, ios: '26' }
+          - { mac: macos-14, ios: '17' }
+    runs-on: ${{ matrix.mac }}
     timeout-minutes: 45
     env:
       LABOR_FAHRER: ${{ github.workspace }}/labor/bau
+      LABOR_IOS: ${{ matrix.ios }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,7 +71,7 @@ jobs:
         if: always() && github.event_name == 'push'
         uses: actions/upload-artifact@v4
         with:
-          name: selbsttest
+          name: selbsttest-${{ matrix.mac }}-${{ matrix.ios }}
           path: ${{ runner.temp }}/selbsttest
 
       - name: App bedienen
