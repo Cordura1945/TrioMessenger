@@ -68,7 +68,12 @@ export class Room extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     for (const statement of SCHEMA) this.sql.exec(statement);
-    for (const statement of ["ALTER TABLE messages ADD COLUMN files TEXT NOT NULL DEFAULT '[]'", 'ALTER TABLE messages ADD COLUMN chat_id INTEGER NOT NULL DEFAULT 1']) {
+    for (const statement of [
+      "ALTER TABLE messages ADD COLUMN files TEXT NOT NULL DEFAULT '[]'",
+      'ALTER TABLE messages ADD COLUMN chat_id INTEGER NOT NULL DEFAULT 1',
+      "ALTER TABLE messages ADD COLUMN reactions TEXT NOT NULL DEFAULT '[]'",
+      "ALTER TABLE chats ADD COLUMN icon TEXT NOT NULL DEFAULT ''",
+    ]) {
       try {
         this.sql.exec(statement);
       } catch {
@@ -77,7 +82,7 @@ export class Room extends DurableObject {
     }
     // Der erste Chat (bisheriger Verlauf) heißt „Trio“ und hat alle Mitglieder.
     if (!this.sql.exec('SELECT id FROM chats LIMIT 1').toArray().length) {
-      this.sql.exec('INSERT INTO chats (id, name, members, created) VALUES (1, ?, ?, ?)', 'Trio', JSON.stringify(AGENT_ORDER), Date.now());
+      this.sql.exec("INSERT INTO chats (id, name, members, created, icon) VALUES (1, ?, ?, ?, '🦉')", 'Trio', JSON.stringify(AGENT_ORDER), Date.now());
     }
     this.files = new FileStore(this.sql, env.FILES);
 
@@ -296,6 +301,16 @@ export class Room extends DurableObject {
         return this.onUserMessage(String(msg.text || '').trim().slice(0, 8000), this.userFiles(msg.files), this.validChatId(msg.chatId));
       case 'stop':
         return msg.chatId == null ? this.stopAll() : this.stop(this.validChatId(msg.chatId));
+      case 'react': {
+        const id = Number(msg.messageId);
+        const emoji = cleanIcon(msg.emoji);
+        const row = this.sql.exec('SELECT reactions, chat_id AS chatId FROM messages WHERE id = ?', id).toArray()[0];
+        if (!row || !emoji) return;
+        const list = parseList(row.reactions);
+        const next = list.includes(emoji) ? list.filter((e) => e !== emoji) : [...list, emoji].slice(-6);
+        this.sql.exec('UPDATE messages SET reactions = ? WHERE id = ?', JSON.stringify(next), id);
+        return this.broadcast({ type: 'reaction', id, chatId: row.chatId, reactions: next });
+      }
       case 'open_chat': {
         const chatId = this.validChatId(msg.chatId);
         const r = this.runFor(chatId);
@@ -303,12 +318,12 @@ export class Room extends DurableObject {
       }
       case 'chat_create': {
         if (this.listChats().length >= MAX_CHATS) return this.send(ws, { type: 'error', text: `Höchstens ${MAX_CHATS} Chats.` });
-        const chat = this.createChat({ name: msg.name, members: msg.members });
+        const chat = this.createChat({ name: msg.name, members: msg.members, icon: msg.icon });
         this.broadcast({ type: 'chats', chats: this.listChats() });
         return this.send(ws, { type: 'chat_created', chatId: chat.id });
       }
       case 'chat_update':
-        this.updateChat(Number(msg.chatId), { name: msg.name, members: msg.members });
+        this.updateChat(Number(msg.chatId), { name: msg.name, members: msg.members, icon: msg.icon });
         return this.broadcast({ type: 'chats', chats: this.listChats() });
       case 'chat_delete': {
         const id = Number(msg.chatId);
@@ -604,11 +619,11 @@ export class Room extends DurableObject {
   // ---------------------------------------------------------------- Chats
 
   listChats() {
-    return this.sql.exec('SELECT id, name, members, created FROM chats ORDER BY id').toArray().map((c) => ({ ...c, members: parseMembers(c.members) }));
+    return this.sql.exec('SELECT id, name, members, created, icon FROM chats ORDER BY id').toArray().map((c) => ({ ...c, members: parseMembers(c.members) }));
   }
 
   chat(id) {
-    const row = this.sql.exec('SELECT id, name, members, created FROM chats WHERE id = ?', Number(id)).toArray()[0];
+    const row = this.sql.exec('SELECT id, name, members, created, icon FROM chats WHERE id = ?', Number(id)).toArray()[0];
     return row ? { ...row, members: parseMembers(row.members) } : null;
   }
 
@@ -618,18 +633,22 @@ export class Room extends DurableObject {
     return this.sql.exec('SELECT MIN(id) AS id FROM chats').toArray()[0]?.id || 1;
   }
 
-  createChat({ name, members }) {
+  createChat({ name, members, icon }) {
     const clean = cleanMembers(members);
     const title = String(name || '').trim().slice(0, 40) || defaultChatName(clean);
-    const row = this.sql.exec('INSERT INTO chats (name, members, created) VALUES (?, ?, ?) RETURNING id', title, JSON.stringify(clean), Date.now()).toArray()[0];
+    const row = this.sql.exec('INSERT INTO chats (name, members, created, icon) VALUES (?, ?, ?, ?) RETURNING id', title, JSON.stringify(clean), Date.now(), cleanIcon(icon) || '✨').toArray()[0];
     return this.chat(row.id);
   }
 
-  updateChat(id, { name, members }) {
+  updateChat(id, { name, members, icon }) {
     const chat = this.chat(id);
     if (!chat) return;
-    const next = { name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 40) : chat.name, members: Array.isArray(members) ? cleanMembers(members) : chat.members };
-    this.sql.exec('UPDATE chats SET name = ?, members = ? WHERE id = ?', next.name, JSON.stringify(next.members), id);
+    const next = {
+      name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 40) : chat.name,
+      members: Array.isArray(members) ? cleanMembers(members) : chat.members,
+      icon: cleanIcon(icon) || chat.icon,
+    };
+    this.sql.exec('UPDATE chats SET name = ?, members = ?, icon = ? WHERE id = ?', next.name, JSON.stringify(next.members), next.icon, id);
     const settings = this.settings();
     const shown = (m) => settings.agents[m]?.enabled;
     const removed = chat.members.filter((m) => !next.members.includes(m) && shown(m));
@@ -971,7 +990,7 @@ export class Room extends DurableObject {
     const row = this.sql
       .exec('INSERT INTO messages (ts, author, kind, text, files, chat_id) VALUES (?, ?, ?, ?, ?, ?) RETURNING id', ts, author, kind, text, JSON.stringify(files), chatId)
       .toArray()[0];
-    const message = { id: row.id, ts, author, kind, text, files, chatId };
+    const message = { id: row.id, ts, author, kind, text, files, reactions: [], chatId };
     this.broadcast({ type: 'message', message });
     return message;
   }
@@ -982,10 +1001,10 @@ export class Room extends DurableObject {
 
   recentMessages(limit, chatId = this.validChatId()) {
     return this.sql
-      .exec('SELECT id, ts, author, kind, text, files, chat_id AS chatId FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?', chatId, limit)
+      .exec('SELECT id, ts, author, kind, text, files, reactions, chat_id AS chatId FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?', chatId, limit)
       .toArray()
       .reverse()
-      .map((m) => ({ ...m, files: parseFiles(m.files) }));
+      .map((m) => ({ ...m, files: parseFiles(m.files), reactions: parseList(m.reactions) }));
   }
 
   listTasks(openOnly = false) {
@@ -1207,6 +1226,23 @@ function publicCard(card) {
     expiresAt: card.expiresAt || null,
     details: details.length > 4000 ? `${details.slice(0, 4000)}\n…` : details,
   };
+}
+
+function parseList(raw) {
+  try {
+    const list = JSON.parse(raw || '[]');
+    return Array.isArray(list) ? list.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Ein Emoji oder kurzes Zeichen (für Chat-Symbol und Reaktionen). */
+function cleanIcon(value) {
+  const text = String(value || '').trim();
+  if (!text || text.length > 16 || /[<>"'`]/.test(text)) return '';
+  const first = [...new Intl.Segmenter('de', { granularity: 'grapheme' }).segment(text)][0]?.segment || '';
+  return first;
 }
 
 function parseMembers(raw) {

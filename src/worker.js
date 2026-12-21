@@ -1,5 +1,5 @@
 // Einstieg des Workers: liefert die App aus und leitet den Chat an den Chatraum weiter.
-import { ICON_SIZES, iconPng } from './icon.js';
+import { fontWoff, ICON_SIZES, iconPng } from './icon.js';
 import { UI_HTML } from './ui.generated.js';
 
 export { Room } from './room.js';
@@ -10,8 +10,8 @@ const MANIFEST = JSON.stringify({
   description: 'Gruppenchat mit Claude, ChatGPT und Grok',
   start_url: '/',
   display: 'standalone',
-  background_color: '#171a22',
-  theme_color: '#171a22',
+  background_color: '#0d1330',
+  theme_color: '#0d1330',
   icons: ICON_SIZES.map((s) => ({ src: `/icon-${s}.png`, sizes: `${s}x${s}`, type: 'image/png' })),
 });
 
@@ -63,6 +63,11 @@ export default {
         return new Response(UI_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', ...securityHeaders(url.host) } });
       case '/manifest.webmanifest':
         return new Response(MANIFEST, { headers: { 'content-type': 'application/manifest+json' } });
+      case '/font/bitter.woff': {
+        const font = fontWoff();
+        if (!font) return new Response('Nicht gefunden', { status: 404 });
+        return new Response(font, { headers: { 'content-type': 'font/woff', 'cache-control': 'public, max-age=31536000, immutable' } });
+      }
       case '/health':
         return env.ROOM.get(env.ROOM.idFromName('main')).fetch(new Request(new URL('/health', url)));
       default: {
