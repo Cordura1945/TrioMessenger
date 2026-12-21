@@ -1488,7 +1488,7 @@ function renderApp() {
   $('appStart').hidden = Boolean(lab);
   $('appView').hidden = !lab?.ready || !appShot.fresh;
   $('appEmpty').hidden = !lab || !$('appView').hidden;
-  $('appEmpty').textContent = lab?.ready ? 'Das Bild kommt gleich …' : `${lab?.status || ''} … Bis zum ersten Bild dauert es etwa 5 Minuten.`;
+  $('appEmpty').textContent = lab?.ready ? 'Das Bild kommt gleich …' : `${lab?.status || ''} … Bis zum ersten Bild dauert es meist 5 bis 8 Minuten.`;
   const mine = lab?.by === 'mensch';
   $('appState').textContent = appShot.error || (!lab ? 'Startet eine selbst gebaute App (IPA).' : !lab.ready ? 'Wird vorbereitet' : mine ? 'Du steuerst, die KIs warten.' : `${lab.app?.geraet || 'iPhone'}, ${lab.app?.system || 'iOS'}. Tippe ins Bild, um zu steuern.`);
   $('appState').classList.toggle('danger', Boolean(appShot.error));

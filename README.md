@@ -155,7 +155,7 @@ Vorher klären, ob der Anbieter diese Nutzung erlaubt.
 ## App-Labor: iPhone-Apps testen
 
 - Du oder eine KI startet eine IPA im iPhone-Simulator (✦ → „iPhone-Simulator“ oder eine IPA im Chat antippen). Bis zum
-  ersten Bild dauert es etwa 5 Minuten, danach braucht jeder Schritt wenige Sekunden.
+  ersten Bild dauert es meist 5 bis 8 Minuten, danach braucht jeder Schritt wenige Sekunden.
 - Die KIs tippen, schreiben, wischen, sehen Bild, Beschriftungen, Fehlermeldungen und Absturzberichte und können danach
   den Code verbessern. Tippst du ins Bild, steuerst du, und sie warten.
 - Quellen: IPA als Anhang, neueste IPA einer Veröffentlichung oder ein Bau-Ergebnis mit „ipa“ im Namen. Auch unsigniert.
