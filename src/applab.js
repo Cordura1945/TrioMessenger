@@ -22,6 +22,8 @@ export const LAB = {
   /** Nach seinem letzten Tipp gehört die App so lange Florian, die KIs warten. */
   humanMs: 60_000,
   stepMs: 90_000,
+  /** So lange braucht der Mac für einen Absturzbericht (gemessen: gut eine Minute). */
+  crashMs: 100_000,
   logLines: 300,
 };
 
@@ -95,7 +97,7 @@ export class AppLab {
     if (!/^https:/.test(this.origin() || '')) throw new LabError('Die Adresse dieses Servers ist noch nicht bekannt. Bitte Trio einmal neu öffnen.');
     const now = Date.now();
     const id = randomToken(16);
-    this.live.set(chatId, { ...this.#live(chatId), queue: [], logs: [], waiting: new Set(), image: null, view: null, crash: null, humanUntil: 0 });
+    this.live.set(chatId, { ...this.#live(chatId), queue: [], logs: [], waiting: new Set(), image: null, view: null, crash: null, waited: false, humanUntil: 0 });
     this.store.set(chatId, { id, chatId, agentId, repo, source, device, since: now, until: now + LAB.startMs, status: 'wartet auf einen Mac bei GitHub', ready: false, nr: 0 });
     this.changed(chatId);
     try {
@@ -104,7 +106,7 @@ export class AppLab {
       this.#end(this.store.get(chatId), null);
       throw error;
     }
-    return this.#result(chatId, 0, LAB.startMs, signal);
+    return this.#withCrash(chatId, await this.#result(chatId, 0, LAB.startMs, signal), signal);
   }
 
   /** Schickt einen Befehl an den Fahrer und wartet auf die neue Ansicht. */
@@ -114,7 +116,21 @@ export class AppLab {
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
     const nr = this.#enqueue(chatId, command);
-    return this.#result(chatId, nr, LAB.stepMs + (command.sekunden || 0) * 1000, signal);
+    return this.#withCrash(chatId, await this.#result(chatId, nr, LAB.stepMs + (command.sekunden || 0) * 1000, signal), signal);
+  }
+
+  /** Läuft die App nicht mehr, auf den Bericht warten. Er kommt auch dann noch an, wenn sie schon neu gestartet wurde. */
+  async #withCrash(chatId, view, signal) {
+    const live = this.#live(chatId);
+    if (view.state !== 'beendet') live.waited = false;
+    else if (!live.waited) {
+      live.waited = true; // je Absturz nur einmal
+      await waitFor(() => live.crash || signal?.aborted || !this.run(chatId), LAB.crashMs);
+      signal?.throwIfAborted();
+    }
+    const { crash } = live;
+    live.crash = null;
+    return { ...view, crash: crash || null };
   }
 
   /** Eine Eingabe von Florian. Das Ergebnis sieht er als neues Bild. */
@@ -282,21 +298,9 @@ export class AppLab {
       }
       this.store.set(run.chatId, { ...run, size: live.view.size });
       if (first) this.changed(run.chatId);
-      // Ein Absturzbericht entsteht erst einige Sekunden nach dem Absturz.
-      if (live.view.state === 'beendet') await waitFor(() => live.crash, 9_000);
-      const due = [...live.waiting].filter((waiter) => waiter.nr <= live.view.nr);
-      if (due.length) {
-        const crash = this.#takeCrash(live);
-        for (const waiter of due) waiter.resolve({ ...live.view, crash });
-      }
+      for (const waiter of [...live.waiting]) if (waiter.nr <= live.view.nr) waiter.resolve(live.view);
     }
     return Response.json(await this.#next(run.chatId, run.id));
-  }
-
-  #takeCrash(live) {
-    const { crash } = live;
-    live.crash = null;
-    return crash || null;
   }
 
   /** Nächster Befehl; ohne einen nach pollMs „warte“, bei Zuschauern früher ein neues Bild. */
@@ -353,7 +357,7 @@ export function cleanView(report) {
 /** Bedienbares trägt eine Nummer, Text steht für sich. */
 export function describeView({ state, alert, note, size, elements, crash }) {
   const head = [];
-  if (crash) head.push(`❌ Die App ist abgestürzt:\n${crash}\n`);
+  if (crash) head.push(`❌ Die App ist ${state === 'beendet' ? '' : 'vorhin '}abgestürzt:\n${crash}\n`);
   else if (state === 'beendet') head.push('❌ Die App läuft nicht mehr (beendet oder abgestürzt, ohne Bericht).');
   else if (state === 'hinten') head.push('Die App ist im Hintergrund.');
   else if (state === 'haengt') head.push('⚠️ Die App ist vorne, antwortet aber nicht (blockierter Haupt-Thread?).');

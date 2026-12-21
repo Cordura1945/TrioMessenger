@@ -114,14 +114,15 @@ final class Fahrer: XCTestCase {
             sammeln(meldung, in: flaeche, nach: &liste)
             out["systemmeldung"] = true
         } else if laeuft {
-            if let baum = try? app.snapshot() {
-                sammeln(baum, in: flaeche, nach: &liste)
+            let baum = try? app.snapshot()
+            if let baum { sammeln(baum, in: flaeche, nach: &liste) }
+            if !liste.isEmpty {
                 verlassen = false
             } else {
                 // XCTest merkt oft erst jetzt, dass die App weg ist. Ist sie noch vorne, antwortet sie nicht mehr.
                 pause(0.5)
                 laeuft = app.state == .runningForeground && !verlassen
-                if laeuft { out["haengt"] = true }
+                if laeuft, baum == nil { out["haengt"] = true }
             }
         }
         out["zustand"] = laeuft ? (out["haengt"] == nil ? "vorne" : "haengt") : app.state == .notRunning ? "beendet" : "hinten"

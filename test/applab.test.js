@@ -65,8 +65,10 @@ describe('Eine KI testet eine App', () => {
       () => say('Beim Tippen auf „Weiter“ stürzt sie ab.'),
     ], {
       screen: async (command) => {
+        if (command?.aktion === 'ansehen') return { zustand: 'beendet', elemente: [] };
         if (command?.aktion !== 'tippen') return LOGIN;
-        await t.mac.post('protokoll', { zeilen: ['E Sterne: Index out of range'], absturz: 'Fehler: EXC_BREAKPOINT\n  Sterne  ContentView.weiter() ContentView.swift:42' });
+        // Der Bericht entsteht erst nach dem Absturz.
+        setTimeout(() => t.mac.post('protokoll', { zeilen: ['E Sterne: Index out of range'], absturz: 'Fehler: EXC_BREAKPOINT\n  Sterne  ContentView.weiter() ContentView.swift:42' }), 400);
         return { zustand: 'beendet', elemente: [] };
       },
     });
@@ -82,7 +84,7 @@ describe('Eine KI testet eine App', () => {
     expect(tapped).toContain('❌ Die App ist abgestürzt:\nFehler: EXC_BREAKPOINT');
     expect(tapped).toContain('ContentView.swift:42');
     expect(look).toContain('E Sterne: Index out of range');
-    expect(look).not.toContain('abgestürzt'); // Der Bericht kommt genau einmal.
+    expect(look).not.toContain('EXC_BREAKPOINT'); // Der Bericht kommt genau einmal, und es wird nicht noch einmal gewartet.
     expect(stopped).toBe('Beendet.');
     expect(t.chat().at(-1).files).toMatchObject([{ name: 'app.jpg' }]);
     expect(t.ws.of('approval')).toEqual([]);
@@ -125,6 +127,28 @@ describe('Eine KI testet eine App', () => {
     expect(results(t)[0]).toContain('verschlüsselt');
     expect(t.room.listLabs()).toEqual([]);
     expect((await t.mac.post('schritt', {})).status).toBe(410);
+  });
+
+  test('kommt der Bericht erst nach dem Neustart, heißt es „vorhin“; Hintergrund und Hänger sind benannt', async () => {
+    const { crashMs } = LAB;
+    LAB.crashMs = 50;
+    try {
+      const states = { ansehen: 'beendet', start: 'hinten', drehen: 'haengt' };
+      const t = await setup([() => call('app_start'), () => call('app_look'), () => call('app_act', { action: 'neustart' }), () => call('app_act', { action: 'start' }), () => call('app_act', { action: 'drehen' }), () => call('app_stop'), () => say('ok')], {
+        screen: async (command) => {
+          if (command?.aktion === 'neustart') await t.mac.post('protokoll', { zeilen: [], absturz: 'Fehler: EXC_BAD_ACCESS' });
+          return states[command?.aktion] ? { zustand: states[command.aktion], elemente: [] } : LOGIN;
+        },
+      });
+      await t.ask('los');
+      const [, look, again, home, stuck] = results(t);
+      expect(look).toContain('ohne Bericht');
+      expect(again).toContain('❌ Die App ist vorhin abgestürzt:\nFehler: EXC_BAD_ACCESS');
+      expect(home).toContain('Die App ist im Hintergrund.');
+      expect(stuck).toContain('antwortet aber nicht');
+    } finally {
+      LAB.crashMs = crashMs;
+    }
   });
 
   test('meldet sich kein Mac, endet das Warten mit einer klaren Auskunft', async () => {
