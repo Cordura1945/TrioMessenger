@@ -264,7 +264,7 @@ describe.skipIf(!CHROME)('Mit echtem Chromium', () => {
   test('Bilder bekommt nur, wer zusieht; ohne Bedienung schließt sich der Tab von selbst', async () => {
     const t = await room();
     const other = t.connect(); // nicht angemeldet
-    other.serializeAttachment({ auth: false, watch: 1 });
+    other.serializeAttachment({ auth: false, watch: 'browser 1' });
     const second = t.connect(); // angemeldet, sieht nicht zu
     second.serializeAttachment({ auth: true });
     await t.say(t.ws, { type: 'browser_watch', chatId: 1 });

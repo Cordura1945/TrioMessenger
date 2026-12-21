@@ -55,6 +55,12 @@ export default {
       return env.ROOM.get(env.ROOM.idFromName('main')).fetch(request);
     }
 
+    // Der Mac bei GitHub, auf dem eine App im Simulator läuft (src/applab.js). Er weist sich dort aus.
+    if (url.pathname.startsWith('/labor/')) {
+      if (Number(request.headers.get('content-length') || 0) > 8_000_000) return new Response('Zu groß', { status: 413 });
+      return env.ROOM.get(env.ROOM.idFromName('main')).fetch(request);
+    }
+
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Nicht erlaubt', { status: 405 });
 
     // Anmeldung bei verbundenen Diensten (src/connections.js). Geschützt durch die zufällige Anfrage-Nummer.

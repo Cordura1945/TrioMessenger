@@ -4,6 +4,8 @@ import { iconPng, fontWoff } from '../src/icon.js';
 import { previewPage } from '../src/preview.js';
 import { UI_HTML } from '../src/ui.generated.js';
 import { newJob } from '../src/jobs.js';
+import { FakeMac } from './mac.js';
+import { sha256Hex } from '../src/security.js';
 import { CHROME, selfSigned, startChrome } from './chrome.js';
 import { anthropicStream, makeRoom, mockFetch, openaiStream, responsesStream } from './harness.js';
 
@@ -88,6 +90,18 @@ Bun.serve({
       return Promise.all([['sterne.html', page], ['style.css', 'body{font:18px system-ui;margin:0;padding:22px;background:linear-gradient(#1b2559,#3b2a72);color:#fff;min-height:100vh;box-sizing:border-box}button{font:600 18px system-ui;padding:14px 22px;border:0;border-radius:14px;background:#f5cd72;color:#223}a{color:#cfe}'], ['app.js', script]].map(([name, text]) => room.files.save({ name, mime: '', bytes: bytes(text), createdBy: 'claude' }))).then((files) => {
         room.addMessage('claude', 'So geht es als Code:\n```html\n<!doctype html><h1 id="a">Nur Code</h1><script>a.textContent += " läuft"</script>\n```', 'chat', [], 1);
         room.addMessage('claude', 'Hier ist das Spiel. Tipp auf „Ansehen“.', 'chat', files.map(({ id, name, mime, size }) => ({ id, name, mime, size })), 1);
+        return new Response('ok');
+      });
+    }
+    if (show === 'app') {
+      // Ein Simulator, der bei jedem Tipp eine andere Farbe zeigt.
+      const mac = Object.assign(new FakeMac(room, `http://localhost:${port}`), { token: 'nur-lokal' });
+      const picture = (n) => btoa(unescape(encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="804" height="1748"><rect width="804" height="1748" fill="hsl(${230 + n * 40},45%,22%)"/><text x="402" y="420" font-size="64" font-family="sans-serif" fill="#fff" text-anchor="middle">Sterne zählen</text><text x="402" y="560" font-size="44" font-family="sans-serif" fill="#cde" text-anchor="middle">${n} Sterne</text><rect x="152" y="760" width="500" height="120" rx="36" fill="#f5cd72"/><text x="402" y="836" font-size="46" font-family="sans-serif" text-anchor="middle">Stern fangen</text></svg>`)));
+      let n = 0;
+      return sha256Hex(mac.token).then((hash) => {
+        room.setKey('lab:1', { id: 'x', chatId: 1, agentId: 'claude', repo: 'florian/sterne', device: 'iPhone', hash, since: Date.now(), until: Date.now() + 9e5, status: 'startet die App', ready: false, nr: 0, app: { name: 'Sterne', version: '1.0 (3)', geraet: 'iPhone 17', system: 'iOS 26.2', hinweise: [] } });
+        room.lab.changed(1);
+        setTimeout(() => mac.drive((command) => { if (command?.aktion === 'tippen') n += 1; return { bild: picture(n), elemente: [{ art: 'Knopf', text: 'Stern fangen', x: 201, y: 410, b: 250, h: 60 }] }; }), 1500);
         return new Response('ok');
       });
     }

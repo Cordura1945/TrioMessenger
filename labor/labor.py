@@ -18,7 +18,7 @@ import urllib.request
 from umbauen import Unmoeglich, lauf, umbauen
 
 ARBEIT = pathlib.Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "labor"
-SERVER = os.environ["LABOR_SERVER"].rstrip("/")
+SERVER = os.environ.get("LABOR_SERVER", "").rstrip("/")
 
 
 def anfrage(weg, daten=None, schein=None, zeit=60):
@@ -44,8 +44,7 @@ def simulator(geraet):
     """Neuester iPhone- oder iPad-Simulator."""
     alle = json.loads(lauf("xcrun", "simctl", "list", "devices", "available", "-j"))["devices"]
     stand = lambda name: tuple(int(n) for n in re.findall(r"\d+", name.rsplit("iOS", 1)[-1]))
-    wunsch = os.environ.get("LABOR_IOS", "")
-    for runtime in sorted((r for r in alle if f"iOS-{wunsch}" in r), key=stand, reverse=True):
+    for runtime in sorted((r for r in alle if "iOS" in r), key=stand, reverse=True):
         passend = [d for d in alle[runtime] if d["name"].startswith(geraet)]
         schlicht = [d for d in passend if re.fullmatch(r"iPhone \d+|iPad.*", d["name"])]
         if passend:

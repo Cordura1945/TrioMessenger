@@ -19,6 +19,8 @@ export const LAB = {
   pollMs: 25_000,
   /** Sieht Florian zu, kommt so oft ein neues Bild. */
   watchMs: 2_500,
+  /** Nach seinem letzten Tipp gehört die App so lange Florian, die KIs warten. */
+  humanMs: 60_000,
   stepMs: 90_000,
   logLines: 300,
 };
@@ -61,7 +63,7 @@ export class AppLab {
   }
 
   #live(chatId) {
-    if (!this.live.has(chatId)) this.live.set(chatId, { queue: [], logs: [], image: null, watched: false });
+    if (!this.live.has(chatId)) this.live.set(chatId, { queue: [], logs: [], waiting: new Set(), image: null, watched: false, humanUntil: 0 });
     return this.live.get(chatId);
   }
 
@@ -78,7 +80,7 @@ export class AppLab {
   /** Für die Oberfläche, ohne Schein. */
   state(chatId) {
     const run = this.run(chatId);
-    return run ? { chatId, agentId: run.agentId, status: run.status, app: run.app || null, ready: run.ready, since: run.since, until: run.until, size: run.size || null } : null;
+    return run ? { chatId, agentId: run.agentId, status: run.status, by: Date.now() < this.#live(chatId).humanUntil ? 'mensch' : 'ki', app: run.app || null, ready: run.ready, since: run.since, until: run.until, size: run.size || null } : null;
   }
 
   // ---------------------------------------------------------------- Für die KIs
@@ -88,12 +90,12 @@ export class AppLab {
    * @param {(id: string) => Promise<void>} o.dispatch  startet den Lauf bei GitHub
    * @returns {Promise<object>} erste Ansicht
    */
-  async start(chatId, { agentId, repo, source, device, dispatch, signal }) {
+  async start(chatId, { agentId = null, repo, source, device, dispatch, signal }) {
     if (this.run(chatId)) throw new LabError('In diesem Chat läuft schon eine App. Benutze sie (app_look, app_act) oder beende sie mit app_stop.');
     if (!/^https:/.test(this.origin() || '')) throw new LabError('Die Adresse dieses Servers ist noch nicht bekannt. Bitte Trio einmal neu öffnen.');
     const now = Date.now();
     const id = randomToken(16);
-    this.live.delete(chatId);
+    this.live.set(chatId, { ...this.#live(chatId), queue: [], logs: [], waiting: new Set(), image: null, view: null, crash: null, humanUntil: 0 });
     this.store.set(chatId, { id, chatId, agentId, repo, source, device, since: now, until: now + LAB.startMs, status: 'wartet auf einen Mac bei GitHub', ready: false, nr: 0 });
     this.changed(chatId);
     try {
@@ -107,6 +109,41 @@ export class AppLab {
 
   /** Schickt einen Befehl an den Fahrer und wartet auf die neue Ansicht. */
   async command(chatId, command, signal) {
+    while (Date.now() < this.#live(chatId).humanUntil && this.run(chatId)) {
+      signal?.throwIfAborted();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    const nr = this.#enqueue(chatId, command);
+    return this.#result(chatId, nr, LAB.stepMs + (command.sekunden || 0) * 1000, signal);
+  }
+
+  /** Eine Eingabe von Florian. Das Ergebnis sieht er als neues Bild. */
+  input(chatId, { kind, x, y, x2, y2, text }) {
+    const live = this.#live(chatId);
+    if (kind === 'release') live.humanUntil = 0;
+    else {
+      const at = { x: number(x), y: number(y) };
+      const command = {
+        tap: { aktion: 'tippen', ...at },
+        hold: { aktion: 'lang', ...at },
+        drag: { aktion: 'ziehen', ...at, x2: number(x2), y2: number(y2) },
+        text: { aktion: 'schreiben', text: String(text ?? '').slice(0, 2_000) },
+        delete: { aktion: 'schreiben', text: '', loeschen: 1 },
+        enter: { aktion: 'schreiben', text: '\n' },
+        home: { aktion: 'start' },
+        back: { aktion: 'zurueck' },
+        restart: { aktion: 'neustart' },
+        look: { aktion: 'ansehen' },
+      }[kind];
+      if (!command) return;
+      this.#enqueue(chatId, { sekunden: 0.5, ...command });
+      live.humanUntil = Date.now() + LAB.humanMs;
+    }
+    this.changed(chatId);
+  }
+
+  /** Reiht einen Befehl ein → seine Nummer. */
+  #enqueue(chatId, command) {
     const run = this.run(chatId);
     if (!run) throw new LabError('Es läuft keine App. Zuerst app_start.');
     if (!run.ready) throw new LabError(`Die App ist noch nicht bereit (${run.status}).`);
@@ -116,7 +153,7 @@ export class AppLab {
     const live = this.#live(chatId);
     live.queue.push({ ...command, nr });
     live.wake?.();
-    return this.#result(chatId, nr, LAB.stepMs + (command.sekunden || 0) * 1000, signal);
+    return nr;
   }
 
   /** Wartet auf das Ergebnis Nummer `nr` (0 = App ist gestartet). */
@@ -126,7 +163,7 @@ export class AppLab {
       const done = (fn) => (value) => {
         clearTimeout(timer);
         signal?.removeEventListener('abort', stop);
-        live.waiting = null;
+        live.waiting.delete(waiter);
         fn(value);
       };
       const fail = done(reject);
@@ -135,7 +172,8 @@ export class AppLab {
         if (nr === 0) this.#end(this.store.get(chatId), null);
         fail(new LabError(nr === 0 ? 'Der Mac bei GitHub hat sich nicht rechtzeitig gemeldet. Später noch einmal versuchen.' : 'Die App antwortet nicht. Sieh mit app_look nach oder starte sie neu (app_act, neustart).'));
       }, ms);
-      live.waiting = { nr, resolve: done(resolve), reject: fail };
+      const waiter = { nr, resolve: done(resolve), reject: fail };
+      live.waiting.add(waiter);
       signal?.addEventListener('abort', stop, { once: true });
     });
   }
@@ -157,9 +195,9 @@ export class AppLab {
     if (!run || this.store.get(run.chatId)?.id !== run.id) return;
     this.store.set(run.chatId, null);
     const live = this.#live(run.chatId);
-    live.waiting?.reject(new LabError(reason || 'Die App wurde beendet.'));
+    for (const waiter of [...live.waiting]) waiter.reject(new LabError(reason || 'Die App wurde beendet.'));
     live.queue = [];
-    live.over = true;
+    live.humanUntil = 0;
     live.wake?.();
     this.changed(run.chatId);
   }
@@ -207,7 +245,7 @@ export class AppLab {
     if (this.store.get(run.chatId)?.id !== run.id || this.store.get(run.chatId).hash) return Response.json({}, { status: 410 });
     const token = randomToken();
     const hash = await sha256Hex(token);
-    this.store.set(run.chatId, { ...run, hash, status: 'hat einen Mac bekommen' });
+    this.store.set(run.chatId, { ...run, hash, until: Date.now() + LAB.startMs, status: 'hat einen Mac bekommen' });
     this.changed(run.chatId);
     try {
       return Response.json({ schein: token, ipa: await this.ipaUrl(run), geraet: run.device, sekunden: LAB.maxMs / 1000 });
@@ -240,13 +278,17 @@ export class AppLab {
       }
       if (first) {
         const now = Date.now();
-        run = { ...run, ready: true, status: 'läuft', until: run.since + LAB.startMs + LAB.maxMs, idleAt: now + LAB.idleMs };
+        run = { ...run, ready: true, status: 'läuft', until: now + LAB.maxMs, idleAt: now + LAB.idleMs };
       }
       this.store.set(run.chatId, { ...run, size: live.view.size });
       if (first) this.changed(run.chatId);
       // Ein Absturzbericht entsteht erst einige Sekunden nach dem Absturz.
       if (live.view.state === 'beendet') await waitFor(() => live.crash, 9_000);
-      if (live.waiting && live.waiting.nr <= live.view.nr) live.waiting.resolve({ ...live.view, crash: this.#takeCrash(live) });
+      const due = [...live.waiting].filter((waiter) => waiter.nr <= live.view.nr);
+      if (due.length) {
+        const crash = this.#takeCrash(live);
+        for (const waiter of due) waiter.resolve({ ...live.view, crash });
+      }
     }
     return Response.json(await this.#next(run.chatId, run.id));
   }

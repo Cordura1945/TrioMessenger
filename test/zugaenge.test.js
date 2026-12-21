@@ -263,7 +263,7 @@ describe('GitHub verbinden', () => {
     await t.ask('Welche Repos habe ich?');
     expect(page.csp).toContain('form-action https://github.com');
     const manifest = JSON.parse(page.html.match(/name="manifest" value="([^"]+)"/)[1].replace(/&#(\d+);/g, (_, n) => String.fromCharCode(n)));
-    expect(manifest).toMatchObject({ public: false, redirect_url: `${ORIGIN}/connect/github/created`, callback_urls: [`${ORIGIN}/connect/callback`], default_permissions: { contents: 'write', pull_requests: 'write', actions: 'read' } });
+    expect(manifest).toMatchObject({ public: false, redirect_url: `${ORIGIN}/connect/github/created`, callback_urls: [`${ORIGIN}/connect/callback`], default_permissions: { contents: 'write', pull_requests: 'write', actions: 'write' } });
     expect(manifest.default_permissions).not.toHaveProperty('administration');
     expect(t.seen[0].body.tools.map((x) => x.function.name)).not.toContain('github_repos');
     expect(results(t.seen.at(-1).body)[1]).toContain('flo/mond');

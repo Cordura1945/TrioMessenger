@@ -304,6 +304,37 @@ const code = await page.waitForSelector('#previewStage iframe').then((f) => f.co
 await code.waitForFunction(() => document.querySelector('h1')?.textContent === 'Nur Code läuft');
 await page.click('#previewSheet [data-close]');
 
+// iPhone-Simulator: Start, Vorbereitung, Bild, selbst tippen und schreiben, zurückgeben, beenden
+await page.evaluate(() => { const set = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src').set; Object.defineProperty(document.getElementById('appView'), 'src', { set(v) { set.call(this, v.replace('image/jpeg', 'image/svg+xml')); } }); });
+await page.click('#quickBtn');
+await page.click('[data-app]');
+await page.screenshot({ path: `${out}/32_app_start.png` });
+if ((await page.locator('#appSource option').textContent()) !== 'Neueste aus florian/mond') throw new Error('Auswahl der App fehlt');
+await showNow('app');
+await page.waitForFunction(() => document.getElementById('appEmpty').textContent.startsWith('startet die App'));
+await page.waitForSelector('#appView:not([hidden])');
+await page.waitForTimeout(300);
+await page.screenshot({ path: `${out}/33_app_laeuft.png` });
+const before = await page.getAttribute('#appView', 'src');
+const shot = await page.locator('#appView').boundingBox();
+await page.mouse.click(shot.x + shot.width / 2, shot.y + shot.height * 0.47);
+await page.waitForFunction((old) => document.getElementById('appView').getAttribute('src') !== old, before);
+await page.waitForFunction(() => document.getElementById('appState').textContent.startsWith('Du steuerst'));
+await page.fill('#appText', 'Lumi');
+await page.click('#appType');
+await page.waitForTimeout(400);
+await page.screenshot({ path: `${out}/34_app_steuern.png` });
+await page.click('#appRelease');
+await page.waitForFunction(() => document.getElementById('appRelease').hidden);
+await page.click('#appSheet [data-close]');
+await page.waitForSelector('#appBar:not([hidden])');
+await page.screenshot({ path: `${out}/35_app_leiste.png` });
+await page.click('#appBar');
+page.once('dialog', (d) => d.accept());
+await page.click('#appStop');
+await page.waitForSelector('#appStart:not([hidden])');
+await page.click('#appSheet [data-close]');
+
 await showNow('routine');
 await page.click('#openSettings');
 await tab('ablauf');

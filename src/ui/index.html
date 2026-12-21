@@ -238,21 +238,23 @@ footer{padding:6px 8px calc(env(safe-area-inset-bottom) + 6px);background:var(--
 #jobBar b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
 #jobBar small{color:var(--muted);font-size:12.5px}
 #jobBar button{padding:7px 12px;font-size:13.5px}
-#browserBar{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:8px 12px;margin-bottom:8px;font:13.5px/1.3 inherit;font-family:inherit}
-#browserBar[hidden]{display:none}
-#browserBar span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#browserBar b{color:var(--link);font-weight:600}
-#browserSheet .panel{height:96%;max-height:96%}
+#browserBar,#appBar{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:8px 12px;margin-bottom:8px;font:13.5px/1.3 inherit;font-family:inherit}
+#browserBar[hidden],#appBar[hidden]{display:none}
+#browserBar span,#appBar span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#browserBar b,#appBar b{color:var(--link);font-weight:600}
+#browserSheet .panel,#appSheet .panel{height:96%;max-height:96%}
 .bnav{display:flex;gap:6px;align-items:center;padding:10px 10px 8px}
 .bnav input{flex:1;min-width:0;padding:9px 12px;font-size:15px}
 .bstate{display:flex;align-items:center;gap:8px;padding:0 14px 8px;font-size:13.5px;color:var(--muted)}
 .bstate span{flex:1;min-width:0}
 .bstate button{padding:8px 14px;font-size:14px}
-#browserStage{flex:1;min-height:0;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;background:var(--code-bg);overflow:hidden;position:relative}
-#browserView{max-width:100%;max-height:100%;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;display:block}
-#browserStage.mine{box-shadow:inset 0 0 0 2px var(--accent)}
-#browserStage>*{grid-area:1/1}
-#browserEmpty{color:var(--muted);font-size:14.5px;text-align:center;padding:24px;max-width:300px}
+#browserStage,#appStage{flex:1;min-height:0;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;background:var(--code-bg);overflow:hidden;position:relative}
+#browserView,#appView{max-width:100%;max-height:100%;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;display:block}
+#browserStage.mine,#appStage.mine{box-shadow:inset 0 0 0 2px var(--accent)}
+#browserStage>*,#appStage>*{grid-area:1/1}
+#appStart{width:100%;max-width:360px;padding:18px;box-sizing:border-box}
+#appSheet .bkeys button{padding:0 11px}
+#browserEmpty,#appEmpty{color:var(--muted);font-size:14.5px;text-align:center;padding:24px;max-width:300px}
 #browserDialog{position:absolute;inset:auto 12px 12px}
 .bkeys{display:flex;gap:6px;padding:8px 10px calc(env(safe-area-inset-bottom) + 8px)}
 .bkeys input{flex:1;min-width:0;padding:10px 12px;font-size:16px}
@@ -405,6 +407,7 @@ table.usage td:first-child,table.usage th:first-child{text-align:left}
       <div id="quickBox" class="popover" hidden></div>
       <div id="jobBar" hidden></div>
       <button id="browserBar" type="button" hidden></button>
+      <button id="appBar" type="button" hidden></button>
       <div id="approvals" hidden></div>
       <div id="pending" hidden></div>
       <div class="chips" id="chips"></div>
@@ -446,6 +449,21 @@ table.usage td:first-child,table.usage th:first-child{text-align:left}
       <div class="bstate"><span id="browserState"></span><button class="secondary" type="button" id="browserViewBtn"></button><button class="primary" type="button" id="browserRelease" hidden></button></div>
       <div id="browserStage"><img id="browserView" alt="Live-Bild der Webseite" draggable="false" hidden><div id="browserEmpty"></div><div id="browserDialog" class="approval" hidden></div></div>
       <div class="bkeys"><input class="field" id="browserText" placeholder="Feld antippen" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" aria-label="Text für die Webseite"><button class="secondary" type="button" id="browserType">Einfügen</button><button class="secondary" type="button" data-bkey="Backspace" aria-label="Löschen">⌫</button><button class="secondary" type="button" data-bkey="Enter" aria-label="Eingabetaste">⏎</button></div>
+    </div>
+  </div>
+
+  <div class="sheet" id="appSheet" hidden>
+    <div class="panel" role="dialog" aria-modal="true" aria-labelledby="appTitle">
+      <div class="panel-head"><h2 id="appTitle">App testen</h2><button class="secondary" data-close>Fertig</button></div>
+      <div class="bstate"><span id="appState"></span><button class="primary" type="button" id="appRelease" hidden>Zurückgeben</button><button class="secondary" type="button" id="appStop" hidden>Beenden</button></div>
+      <div id="appStage"><img id="appView" alt="Bild des Simulators" draggable="false" hidden><div id="appEmpty" hidden></div>
+        <div id="appStart" class="card" hidden>
+          <label class="lbl">Welche App?</label><select class="field" id="appSource"></select>
+          <label class="lbl">Gerät</label><select class="field" id="appDevice"><option>iPhone</option><option>iPad</option></select>
+          <button class="primary" type="button" id="appGo" style="width:100%;margin-top:14px">Im Simulator starten</button>
+          <div class="hint" id="appHint"></div>
+        </div></div>
+      <div class="bkeys" id="appKeys" hidden><input class="field" id="appText" placeholder="Feld antippen" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" aria-label="Text für die App"><button class="secondary" type="button" id="appType">Einfügen</button><button class="secondary" type="button" data-akey="delete" aria-label="Löschen">⌫</button><button class="secondary" type="button" data-akey="home" aria-label="Home-Bildschirm">⌂</button><button class="secondary" type="button" data-akey="restart" aria-label="App neu starten">↻</button></div>
     </div>
   </div>
 
@@ -556,7 +574,7 @@ const state = {
   messages: [], tasks: [], settings: null, agents: {}, order: [], credentials: {}, usage: {},
   busy: false, typing: [], drafts: {}, models: {}, replyTo: null, actionFor: null, unseen: 0,
   fileInfo: null, pending: [], deleted: new Set(), activity: {}, fileList: null,
-  login: {}, grokPoll: null, approvals: [], connects: [], connections: [], services: [], jobs: [], browserTabs: [], browserReady: false, routines: [],
+  login: {}, grokPoll: null, approvals: [], connects: [], connections: [], services: [], jobs: [], browserTabs: [], labs: [], browserReady: false, routines: [],
   chats: [], chatId: Number(load('trio.chat')) || null, messagesByChat: {}, runsByChat: {}, unread: {},
   lastSpeaker: {}, search: '', memory: [], projects: [], openSteps: new Set(), openAgents: null, settingsTab: 'team',
 };
@@ -709,7 +727,7 @@ function onMessage(m) {
       state.messagesByChat = {};
       state.runsByChat = {};
       for (const [id, r] of Object.entries(m.runs || {})) Object.assign(runOf(Number(id)), { busy: r.busy, typing: r.typing });
-      Object.assign(state, { messages: m.messages, tasks: m.tasks, memory: m.memory || [], projects: m.projects || [], busy: m.busy, typing: m.typing, drafts: {}, fileInfo: m.files || null, approvals: m.approvals || [], connects: m.connects || [], connections: m.connections || [], services: m.services || [], jobs: m.jobs || [], browserTabs: m.browserTabs || [] });
+      Object.assign(state, { messages: m.messages, tasks: m.tasks, memory: m.memory || [], projects: m.projects || [], busy: m.busy, typing: m.typing, drafts: {}, fileInfo: m.files || null, approvals: m.approvals || [], connects: m.connects || [], connections: m.connections || [], services: m.services || [], jobs: m.jobs || [], browserTabs: m.browserTabs || [], labs: m.labs || [] });
       renderApprovals();
       if (m.grokLogin) { onGrokLogin(m.grokLogin); setTimeout(() => grokPollTick(true), 300); }
       $('attachBtn').hidden = !state.fileInfo;
@@ -717,7 +735,9 @@ function onMessage(m) {
       showChat();
       banner('');
       renderAll();
-      if (!$('browserSheet').hidden) watchBrowser(true); // nach einem Verbindungsabbruch weiter zusehen
+      // Nach einem Verbindungsabbruch weiter zusehen.
+      if (!$('browserSheet').hidden) watchBrowser(true);
+      if (!$('appSheet').hidden) send({ type: 'app_watch', chatId: state.chatId });
       if (!Object.values(state.agents).some((a) => a.ready)) openSettings();
       return;
     case 'reaction': {
@@ -762,6 +782,9 @@ function onMessage(m) {
       renderApprovals();
       return renderBrowser();
     }
+    case 'labs': state.labs = m.labs; return renderApp();
+    case 'app_frame': if (m.chatId === state.chatId) { $('appView').src = `data:image/jpeg;base64,${m.jpeg}`; appShot.fresh = true; renderApp(); } return;
+    case 'app_error': appShot.error = m.text; return renderApp();
     case 'browser_frame': return onBrowserFrame(m);
     case 'browser_field': return onBrowserField(m.field);
     case 'routines': state.routines = m.routines; if (!$('settingsSheet').hidden) renderSettings(); return;
@@ -822,7 +845,7 @@ $('loginForm').onsubmit = (e) => {
 function showChat() { $('login').hidden = true; $('chat').hidden = false; }
 
 // ---------- Darstellung
-function renderAll() { renderTabs(); renderHeader(); renderChips(); updatePlaceholder(); updateSend(); renderList(true); renderTasks(); renderJob(); renderBrowser(); }
+function renderAll() { renderTabs(); renderHeader(); renderChips(); updatePlaceholder(); updateSend(); renderList(true); renderTasks(); renderJob(); renderBrowser(); renderApp(); }
 
 // ---------- Chats als Tabs
 function renderTabs() {
@@ -845,7 +868,7 @@ function switchChat(id) {
   hideMentions();
   if (!$('searchBar').hidden) { $('searchBar').hidden = true; state.search = ''; }
   if (!state.messagesByChat[id]) send({ type: 'open_chat', chatId: id });
-  renderTabs(); renderHeader(); renderChips(); updatePlaceholder(); updateSend(); renderList(true); renderJob(); renderBrowser();
+  renderTabs(); renderHeader(); renderChips(); updatePlaceholder(); updateSend(); renderList(true); renderJob(); renderBrowser(); renderApp();
 }
 $('tabs').onclick = (e) => {
   if (e.target.closest('[data-chat-new]')) return openChatSheet(null);
@@ -1087,6 +1110,7 @@ function filesHtml(files) {
     if (/^audio\//.test(f.mime)) return `<audio src="${url}" controls preload="metadata"></audio>`;
     // Kleine Vorschau ohne Skripte; die richtige öffnet sich beim Antippen.
     if (f.mime === 'text/html') return `<div class="htmlcard" role="button" tabindex="0" data-preview-file="${esc(f.id)}" aria-label="${esc(f.name)} ansehen"><span class="hthumb"><iframe src="${url}?klein" sandbox="" loading="lazy" scrolling="no" tabindex="-1" aria-hidden="true"></iframe></span><span class="hfoot"><span class="ficon">🌐</span><span><b>${esc(f.name)}</b><small>${formatBytes(f.size)}</small></span><em>Ansehen</em></span></div>`;
+    if (/\.ipa$/i.test(f.name)) return `<div class="filecard" role="button" tabindex="0" data-ipa="${esc(f.id)}" style="cursor:pointer"><span class="ficon">📱</span><span><b>${esc(f.name)}</b><small>${formatBytes(f.size)} · Im Simulator testen</small></span></div>`;
     const icon = (FILE_ICONS.find(([re]) => re.test(f.mime)) || [null, '📎'])[1];
     return `<a class="filecard" href="${url}" target="_blank" rel="noopener"><span class="ficon">${icon}</span><span><b>${esc(f.name)}</b><small>${formatBytes(f.size)}</small></span></a>`;
   }).join('') + '</div>';
@@ -1204,6 +1228,8 @@ $('list').addEventListener('click', async (e) => {
   }
   const code = e.target.closest('[data-preview-code]');
   if (code) return openHtml({ name: 'Vorschau', html: code.closest('.code').querySelector('code').textContent });
+  const ipa = e.target.closest('[data-ipa]');
+  if (ipa) return openApp(ipa.dataset.ipa);
   const file = e.target.closest('[data-preview-file]');
   if (file) return openHtmlFile(file.dataset.previewFile);
   const star = e.target.closest('[data-star]');
@@ -1272,11 +1298,11 @@ $('quickBtn').onclick = () => {
   const box = $('quickBox');
   if (!box.hidden) { box.hidden = true; return; }
   hideMentions();
-  box.innerHTML = (state.browserReady && state.settings?.browser ? '<button type="button" data-browser><span class="qi">🌐</span><span>Browser öffnen<span class="qt2">Gemeinsam mit den KIs auf einer Webseite</span></span></button>' : '') + QUICK.map((q, i) => (q.free && currentProject() ? '' : `<button type="button" data-quick="${i}"><span class="qi">${q.icon}</span><span>${esc(q.label)}<span class="qt2">${esc(q.hint)}</span></span><small>${q.all ? '@alle' : '@' + esc(quickTarget(q))}</small></button>`)).join('');
+  box.innerHTML = (state.browserReady && state.settings?.browser ? '<button type="button" data-browser><span class="qi">🌐</span><span>Browser öffnen<span class="qt2">Gemeinsam mit den KIs auf einer Webseite</span></span></button>' : '') + '<button type="button" data-app><span class="qi">📱</span><span>iPhone-Simulator<span class="qt2">Eine IPA starten und ausprobieren</span></span></button>' + QUICK.map((q, i) => (q.free && currentProject() ? '' : `<button type="button" data-quick="${i}"><span class="qi">${q.icon}</span><span>${esc(q.label)}<span class="qt2">${esc(q.hint)}</span></span><small>${q.all ? '@alle' : '@' + esc(quickTarget(q))}</small></button>`)).join('');
   box.hidden = false;
 };
 $('quickBox').addEventListener('pointerdown', (e) => e.preventDefault());
-$('quickBox').onclick = (e) => { if (e.target.closest('[data-browser]')) return openBrowser(); const b = e.target.closest('[data-quick]'); if (b) useQuick(Number(b.dataset.quick)); };
+$('quickBox').onclick = (e) => { if (e.target.closest('[data-browser]')) return openBrowser(); if (e.target.closest('[data-app]')) return openApp(); const b = e.target.closest('[data-quick]'); if (b) useQuick(Number(b.dataset.quick)); };
 document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#quickBox, #quickBtn')) $('quickBox').hidden = true; });
 
 function setReply(msg) {
@@ -1432,6 +1458,71 @@ $('previewWide').onclick = () => { preview.wide = !preview.wide; $('previewWide'
 $('previewReload').onclick = renderHtml;
 $('previewCopy').onclick = async () => { try { await navigator.clipboard.writeText(preview.html); $('previewCopy').textContent = 'Kopiert'; setTimeout(() => { $('previewCopy').textContent = 'Kopieren'; }, 1400); } catch { banner('Kopieren nicht möglich.', true); } };
 $('list').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches?.('[data-preview-file]')) openHtmlFile(e.target.dataset.previewFile); });
+
+// ---------- iPhone-Simulator (App-Labor), siehe src/applab.js
+const appShot = { fresh: false, error: '' };
+const currentLab = () => state.labs.find((l) => l.chatId === state.chatId) || null;
+const appInput = (kind, more = {}) => send({ type: 'app_input', chatId: state.chatId, kind, ...more });
+function openApp(fileId) {
+  $('quickBox').hidden = true;
+  appShot.error = '';
+  const files = state.messages.flatMap((m) => m.files || []).filter((f) => /\.ipa$/i.test(f.name) && !state.deleted.has(f.id)).reverse();
+  const repo = currentProject()?.repo;
+  $('appSource').innerHTML = files.map((f) => `<option value="${esc(f.id)}">${esc(f.name)} (Anhang)</option>`).join('') + (repo ? `<option value="">Neueste aus ${esc(repo)}</option>` : '') || '<option value="" disabled selected>Noch keine IPA</option>';
+  if (typeof fileId === 'string') $('appSource').value = fileId;
+  $('appHint').textContent = !repo ? 'Der Simulator läuft bei GitHub im Repository der App. Verbinde diesen Chat zuerst mit einem Projekt samt Repository (oben auf den Chat-Namen tippen).' : files.length ? 'Dauert etwa 5 Minuten. Du kannst das Fenster solange schließen.' : 'Eigene IPA: mit + in den Chat hochladen. Apps aus dem App Store gehen nicht.';
+  $('appGo').disabled = !repo;
+  if (!currentLab()) appShot.fresh = false;
+  openSheet('appSheet');
+  send({ type: 'app_watch', chatId: state.chatId });
+  renderApp();
+}
+function renderApp() {
+  const lab = currentLab();
+  const bar = $('appBar');
+  bar.hidden = !lab;
+  if (lab) bar.innerHTML = `<span>📱 ${esc(lab.app?.name || 'App')}: ${lab.ready ? (lab.by === 'mensch' ? 'du bedienst' : lab.agentId ? `${esc(agentName(lab.agentId))} testet` : 'läuft') : esc(lab.status)}</span><b>Ansehen</b>`;
+  if (!lab) appShot.fresh = false;
+  if ($('appSheet').hidden) return;
+  $('appTitle').textContent = lab?.app ? `${lab.app.name} ${lab.app.version}` : 'App testen';
+  $('appStart').hidden = Boolean(lab);
+  $('appView').hidden = !lab?.ready || !appShot.fresh;
+  $('appEmpty').hidden = !lab || !$('appView').hidden;
+  $('appEmpty').textContent = lab?.ready ? 'Das Bild kommt gleich …' : `${lab?.status || ''} … Bis zum ersten Bild dauert es etwa 5 Minuten.`;
+  const mine = lab?.by === 'mensch';
+  $('appState').textContent = appShot.error || (!lab ? 'Startet eine selbst gebaute App (IPA).' : !lab.ready ? 'Wird vorbereitet' : mine ? 'Du steuerst, die KIs warten.' : `${lab.app?.geraet || 'iPhone'}, ${lab.app?.system || 'iOS'}. Tippe ins Bild, um zu steuern.`);
+  $('appState').classList.toggle('danger', Boolean(appShot.error));
+  $('appStage').classList.toggle('mine', Boolean(mine));
+  $('appRelease').hidden = !mine || !lab?.agentId;
+  $('appStop').hidden = !lab;
+  $('appKeys').hidden = !lab?.ready;
+}
+$('appBar').onclick = openApp;
+$('appGo').onclick = () => { appShot.error = ''; send({ type: 'app_start', chatId: state.chatId, fileId: $('appSource').value || undefined, device: $('appDevice').value }); };
+$('appStop').onclick = () => { if (confirm('App beenden?')) send({ type: 'app_stop', chatId: state.chatId }); };
+$('appRelease').onclick = () => appInput('release');
+function typeInApp() { const field = $('appText'); if (field.value) appInput('text', { text: field.value }); field.value = ''; }
+$('appType').onclick = typeInApp;
+$('appText').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); typeInApp(); appInput('enter'); } };
+$('appKeys').addEventListener('click', (e) => { const b = e.target.closest('[data-akey]'); if (b) appInput(b.dataset.akey); });
+// Tippen, lange drücken, ziehen. Ein Zug geht als Ganzes an den Simulator.
+const finger = {};
+function appPoint(e) {
+  const box = $('appView').getBoundingClientRect();
+  const scale = (currentLab()?.size?.width || 390) / box.width;
+  return { x: Math.round((e.clientX - box.left) * scale), y: Math.round((e.clientY - box.top) * scale) };
+}
+$('appView').addEventListener('pointerdown', (e) => { e.preventDefault(); Object.assign(finger, { id: e.pointerId, from: appPoint(e), at: Date.now() }); $('appView').setPointerCapture(e.pointerId); });
+$('appView').addEventListener('pointerup', (e) => {
+  if (finger.id !== e.pointerId) return;
+  finger.id = null;
+  const to = appPoint(e);
+  const { from } = finger;
+  if (Math.hypot(to.x - from.x, to.y - from.y) > 12) appInput('drag', { ...from, x2: to.x, y2: to.y });
+  else appInput(Date.now() - finger.at > 600 ? 'hold' : 'tap', from);
+  native({ type: 'haptic', style: 'light' });
+});
+$('appView').addEventListener('pointercancel', () => { finger.id = null; });
 
 // ---------- Gemeinsames Browserfenster
 const hostOf = (url) => { try { return new URL(url).host || 'leere Seite'; } catch { return 'leere Seite'; } };
@@ -1770,6 +1861,7 @@ $('composer').onsubmit = (e) => {
 function openSheet(id) { $(id).hidden = false; }
 function closeSheet(id) {
   $(id).hidden = true;
+  if (id === 'appSheet') { $('appText').value = ''; send({ type: 'app_watch', chatId: null }); }
   if (id === 'previewSheet') $('previewStage').replaceChildren(); // beendet Skripte und Ton
   if (id === 'browserSheet') { $('browserText').value = ''; onBrowserField(''); watchBrowser(false); }
   if (id === 'actionSheet') { state.actionFor = null; document.querySelectorAll('.bubble.pressed').forEach((b) => b.classList.remove('pressed')); }

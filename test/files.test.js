@@ -156,7 +156,7 @@ describe('HTML-Vorschau', () => {
     // Weitere Dateien der Nachricht, für die kleine und die große Vorschau
     for (const area of ['files', 'vorschau']) {
       const css = await get(`/${area}/${id}/style.css`);
-      expect([css.status, css.headers.get('content-type'), await css.text()]).toEqual([200, 'text/css', 'h1{color:red}']);
+      expect([css.status, css.headers.get('content-type'), await css.text()]).toEqual([200, 'text/css; charset=utf-8', 'h1{color:red}']);
     }
     const module = await get(`/vorschau/${id}/js/app.js`, { origin: 'null' });
     expect(module.headers.get('access-control-allow-origin')).toBe('null');
@@ -180,7 +180,7 @@ describe('HTML-Vorschau', () => {
     const full = await get('');
     expect(full.headers.get('content-security-policy')).toContain('sandbox allow-scripts');
     expect(full.headers.get('content-security-policy')).not.toContain('allow-same-origin');
-    expect(full.headers.get('content-type')).toBe('text/html');
+    expect(full.headers.get('content-type')).toBe('text/html; charset=utf-8');
   });
 
   test('der Rahmen ist abgeschottet; der Worker leitet den Rest an den Chatraum', async () => {

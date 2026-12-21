@@ -23,25 +23,21 @@ permissions:
 jobs:
   labor:
     name: App im Simulator
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { mac: macos-15, ios: '26' }
-          - { mac: macos-15, ios: '18' }
-          - { mac: macos-26, ios: '26' }
-          - { mac: macos-14, ios: '17' }
-    runs-on: ${{ matrix.mac }}
+    # Verglichen: macos-15 ist mit iOS 26 schneller startklar (4 Minuten) als macos-26 (6,5 Minuten).
+    runs-on: macos-15
     timeout-minutes: 45
     env:
       LABOR_FAHRER: ${{ github.workspace }}/labor/bau
-      LABOR_IOS: ${{ matrix.ios }}
     steps:
       - uses: actions/checkout@v4
         with:
           repository: Cordura1945/TrioMessenger
           ref: ${{ github.repository == 'Cordura1945/TrioMessenger' && github.sha || 'main' }}
-          sparse-checkout: labor
+
+      # Läuft im Hintergrund weiter, während der Rest vorbereitet wird.
+      - name: Simulator vorwärmen
+        working-directory: labor
+        run: python3 -c "import labor, subprocess; subprocess.run(['xcrun', 'simctl', 'boot', labor.simulator('iPhone')[0]['udid']])"
 
       - name: Xcode-Version
         id: xcode
@@ -62,16 +58,28 @@ jobs:
           xcodebuild build-for-testing -project Labor.xcodeproj -scheme Labor -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath bau ARCHS=arm64 CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- > bau.log 2>&1 || { grep -E 'error:' bau.log | sort -u | head -20; exit 1; }
 
+      # Echter Trio-Server, echter Simulator, echte Trio.ipa; nur die KI und GitHubs Startknopf sind nachgespielt.
+      - uses: oven-sh/setup-bun@v2
+        if: github.event_name == 'push'
       - name: Selbsttest
         if: github.event_name == 'push'
+        run: |
+          node build.mjs > /dev/null
+          curl -fsSL -o "$RUNNER_TEMP/Trio.ipa" https://github.com/Cordura1945/TrioMessenger/releases/download/app-latest/Trio.ipa
+          bun labor/selbsttest.js "$RUNNER_TEMP/Trio.ipa"
+
+      - name: Umbau einer fremden Datei wird abgelehnt
+        if: github.event_name == 'push'
         working-directory: labor
-        run: python3 selbsttest.py https://github.com/Cordura1945/TrioMessenger/releases/download/app-latest/Trio.ipa
+        run: |
+          echo quatsch > "$RUNNER_TEMP/x.ipa"
+          python3 -c "import os, umbauen; umbauen.umbauen(os.environ['RUNNER_TEMP'] + '/x.ipa', os.environ['RUNNER_TEMP'] + '/x')" 2>&1 | grep "keine IPA"
 
       - name: Bilder des Selbsttests
         if: always() && github.event_name == 'push'
         uses: actions/upload-artifact@v4
         with:
-          name: selbsttest-${{ matrix.mac }}-${{ matrix.ios }}
+          name: selbsttest
           path: ${{ runner.temp }}/selbsttest
 
       - name: App bedienen

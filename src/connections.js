@@ -22,7 +22,7 @@ export const SERVICES = {
 
 const PENDING_MS = 24 * 60 * 60 * 1000;
 const TOOLS_MS = 60 * 60 * 1000;
-const GITHUB_PERMISSIONS = { contents: 'write', pull_requests: 'write', actions: 'read', workflows: 'write', metadata: 'read' };
+const GITHUB_PERMISSIONS = { contents: 'write', pull_requests: 'write', actions: 'write', workflows: 'write', metadata: 'read' };
 
 export class Connections {
   /**

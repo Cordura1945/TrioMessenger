@@ -13,6 +13,7 @@ import { PROVIDER_INFO, createDefaultRegistry } from './ai/registry.js';
 import { CREDENTIAL_NAMES, CredentialStore } from './auth/credentials.js';
 import { GROK_CREDENTIAL, pollGrokDeviceLogin, startGrokDeviceLogin } from './auth/grok-session.js';
 import { CHATGPT_CREDENTIAL, CHATGPT_REDIRECT_URI, ChatGPTPlanAuthProvider, finishChatGPTLogin, revokeChatGPTSession, startChatGPTLogin } from './auth/openai-oauth.js';
+import { AppLab, LAB, LabError } from './applab.js';
 import { SharedBrowser } from './browser.js';
 import { Connections, SERVICES } from './connections.js';
 import { createGuardedClient } from './extensions/provider-approval.js';
@@ -22,14 +23,15 @@ import { isOffice, readOffice } from './office.js';
 import { JOB, afterTurns, jobTools, newJob, resumed } from './jobs.js';
 import { MAX_PREVIEW_BYTES, mediaKind, prepareMedia } from './extensions/media.js';
 import { PASS_TOKEN, buildSystemPrompt, buildTranscript, cleanReply } from './prompt.js';
-import { PROJECT_LIMITS, ProjectStore } from './projects.js';
+import { PROJECT_LIMITS, ProjectStore, cleanRepo } from './projects.js';
 import { cleanRoutine, describeRoutine, nextTime, ROUTINE, routineTools } from './routines.js';
 import { DEFAULT_APPROVALS, LIMITS, MIGRATIONS, applyPatch, tooLong, withDefaults } from './settings.js';
 import { followUps, openingTurns, pickReviewer, takeBatch } from './team.js';
 import { equalStrings, hashPassword, randomToken, sha256Hex, verifyPassword } from './security.js';
+import { appTools, setupHint } from './tools/app.js';
 import { browserTools } from './tools/browser.js';
 import { fileTools } from './tools/files.js';
-import { createRepo, findRepo, githubTools, loadRepoContext, testsRunning, workBranchTests } from './tools/github.js';
+import { createRepo, dispatchWorkflow, findRepo, githubTools, ipaLocation, loadRepoContext, newestIpa, testsRunning, workBranchTests } from './tools/github.js';
 import { MEMORY_LIMITS, memoryTools } from './tools/memory.js';
 import { projectTools } from './tools/projects.js';
 import { serviceTools } from './tools/services.js';
@@ -140,7 +142,23 @@ export class Room extends DurableObject {
         this.broadcast({ type: 'browser', tabs: this.browser.list() });
         this.#syncWatchers();
       },
-      frame: (chatId, jpeg) => this.#sendFrame(chatId, jpeg),
+      frame: (chatId, jpeg) => this.#sendFrame('browser', chatId, jpeg),
+    });
+    this.lab = new AppLab({
+      store: {
+        get: (chatId) => this.getKey(`lab:${chatId}`),
+        set: (chatId, run) => this.setKey(`lab:${chatId}`, run),
+        find: (test) => this.listChats().map(({ id }) => this.getKey(`lab:${id}`)).find((run) => run && test(run)),
+      },
+      origin: () => this.getKey('origin'),
+      http: () => this.http,
+      ipaUrl: async ({ repo, source }) =>
+        source.kind === 'datei' ? `${this.getKey('origin')}/files/${source.id}/${encodeURIComponent(source.name)}` : ipaLocation({ github: await this.githubConfig({ repo }), fetchImpl: this.fetchImpl }, repo, source),
+      changed: () => {
+        this.broadcast({ type: 'labs', labs: this.listLabs() });
+        this.#syncWatchers();
+      },
+      frame: (chatId, jpeg) => this.#sendFrame('app', chatId, jpeg),
     });
     this.accessWaiters = new Map(); // Anfrage → KIs, die in ihrer Antwort darauf warten
     this.registry = createDefaultRegistry({ chatgptOAuth: env.TRIO_CHATGPT_OAUTH !== '0' });
@@ -201,6 +219,7 @@ export class Room extends DurableObject {
     }
     if (url.pathname.startsWith('/api/files')) return this.fileApi(request, url);
     if (/^\/(files|vorschau)\//.test(url.pathname)) return this.serveFile(request, url);
+    if (url.pathname.startsWith('/labor/')) return this.lab.handle(request, url);
     if (url.pathname.startsWith('/connect/') && request.method === 'GET') return this.connections.handle(url);
     if (request.headers.get('upgrade') !== 'websocket') return new Response('Erwarte WebSocket', { status: 426 });
     const [client, server] = Object.values(new WebSocketPair());
@@ -242,13 +261,15 @@ export class Room extends DurableObject {
   /** Live-Bilder laufen nur, solange jemand zusieht. */
   #syncWatchers(gone) {
     const watched = new Set(this.ctx.getWebSockets().filter((ws) => ws !== gone).map((ws) => ws.deserializeAttachment()?.watch));
-    for (const { chatId } of this.browser.list()) this.browser.watch(chatId, watched.has(chatId)).catch(() => {});
+    for (const { chatId } of this.browser.list()) this.browser.watch(chatId, watched.has(`browser ${chatId}`)).catch(() => {});
+    for (const { chatId } of this.listLabs()) this.lab.watch(chatId, watched.has(`app ${chatId}`));
   }
 
-  #sendFrame(chatId, jpeg) {
+  /** @param {'browser'|'app'} what */
+  #sendFrame(what, chatId, jpeg) {
     for (const ws of this.ctx.getWebSockets()) {
       const { auth, watch } = ws.deserializeAttachment() || {};
-      if (auth === true && watch === chatId) this.send(ws, { type: 'browser_frame', chatId, jpeg });
+      if (auth === true && watch === `${what} ${chatId}`) this.send(ws, { type: `${what}_frame`, chatId, jpeg });
     }
   }
 
@@ -334,6 +355,7 @@ export class Room extends DurableObject {
       ...this.connectionsPayload(),
       jobs: this.listJobs(),
       browserTabs: this.browser.list(),
+      labs: this.listLabs(),
       grokLogin: (() => {
         const p = this.getKey('login:grok');
         return p && Date.now() < p.expiresAt ? { step: 'pending', ...(p.show || {}), interval: p.interval } : null;
@@ -396,7 +418,7 @@ export class Room extends DurableObject {
     const opened = await this.files.open(id, range || undefined);
     if (!opened) return new Response('Nicht gefunden', { status: 404 });
     const headers = {
-      'content-type': meta.mime,
+      'content-type': /^(text\/|application\/(json|xml)$)/.test(meta.mime) ? `${meta.mime}; charset=utf-8` : meta.mime,
       'content-length': String(Math.max(0, opened.end - opened.start + 1)),
       'accept-ranges': 'bytes',
       'content-disposition': `${url.searchParams.has('download') ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(meta.name)}`,
@@ -497,6 +519,7 @@ export class Room extends DurableObject {
         if (this.listChats().length <= 1 || !this.chat(id)) return this.send(ws, { type: 'error', text: 'Der letzte Chat bleibt.' });
         this.stop(id);
         this.browser.close(id).catch(() => {});
+        this.lab.stop(id);
         for (const routine of this.listRoutines()) if (routine.chatId === id) this.removeRoutine(routine.id, true);
         for (const { id: request, chatId } of this.connections.pending()) if (chatId === id) this.connections.cancel(request);
         this.sql.exec('DELETE FROM messages WHERE chat_id = ?', id);
@@ -574,8 +597,24 @@ export class Room extends DurableObject {
       case 'browser_show':
         return this.browser.show(this.validChatId(msg.chatId));
       case 'browser_watch':
-        ws.serializeAttachment({ ...ws.deserializeAttachment(), watch: msg.chatId == null ? null : this.validChatId(msg.chatId) });
+        ws.serializeAttachment({ ...ws.deserializeAttachment(), watch: msg.chatId == null ? null : `browser ${this.validChatId(msg.chatId)}` });
         return this.#syncWatchers();
+      case 'app_watch':
+        ws.serializeAttachment({ ...ws.deserializeAttachment(), watch: msg.chatId == null ? null : `app ${this.validChatId(msg.chatId)}` });
+        return this.#syncWatchers();
+      case 'app_start': {
+        const chatId = this.validChatId(msg.chatId);
+        // Dauert Minuten; Florian sieht den Stand im Fenster.
+        this.startApp(chatId, { source: msg.fileId ? 'anhang' : 'repository', fileId: msg.fileId, device: msg.device === 'iPad' ? 'iPad' : 'iPhone' }, {})
+          .then(() => this.#syncWatchers())
+          .catch((error) => this.send(ws, { type: 'app_error', chatId, text: error.setup ? `Im Repository ${error.setup} fehlt der Ablauf dafür. Sag einer KI: „Richte das App-Labor ein“.` : error.message.replace(/ ?– ?Zugang oder Rechte.*$/, '') }));
+        return undefined;
+      }
+      case 'app_input':
+        return this.lab.input(this.validChatId(msg.chatId), msg);
+      case 'app_stop':
+        this.lab.stop(this.validChatId(msg.chatId));
+        return undefined;
       case 'browser_input': {
         const result = await this.browser.input(this.validChatId(msg.chatId), msg);
         return result && this.send(ws, { type: 'browser_field', field: result.field });
@@ -1254,6 +1293,40 @@ export class Room extends DurableObject {
     return this.startRun(chatId);
   }
 
+  // ---------------------------------------------------------------- App-Labor (siehe applab.js)
+
+  listLabs() {
+    return this.listChats().map(({ id }) => this.lab.state(id)).filter(Boolean);
+  }
+
+  /** IPA-Anhänge dieses Chats, neueste zuerst. */
+  #attachedIpas(chatId) {
+    const rows = this.sql.exec("SELECT files FROM messages WHERE chat_id = ? AND files LIKE '%.ipa%' ORDER BY id DESC LIMIT 50", chatId).toArray();
+    return rows.flatMap((row) => parseFiles(row.files)).filter((f) => /\.ipa$/i.test(f.name) && this.files.meta(f.id));
+  }
+
+  /** Startet eine IPA im Simulator und liefert den ersten Bildschirm. Ohne agentId hat Florian gestartet. */
+  async startApp(chatId, { source, name, fileId, repo: wanted, device = 'iPhone' }, { agentId = null, signal }) {
+    const github = await this.githubConfig(this.projectOf(chatId));
+    if (!github) throw new Error('GitHub ist nicht verbunden. Der Simulator läuft dort auf einem Mac. Zugang anfordern: connect_request (service github).');
+    const repo = cleanRepo(wanted) || github.repo;
+    if (!repo) throw new Error('Zu diesem Chat gehört kein Repository. Der Simulator läuft bei GitHub im Repository der App: Verbinde den Chat mit einem Projekt samt Repository (project_set, auch new_repo) oder gib repo an.');
+    const api = { github, fetchImpl: this.fetchImpl };
+    const attached = source === 'repository' ? [] : this.#attachedIpas(chatId);
+    const file = attached.find((f) => (fileId ? f.id === fileId : !name || f.name.toLowerCase() === name.toLowerCase()));
+    if (source === 'anhang' && !file) throw new Error(attached.length ? `Diesen Anhang gibt es nicht. Vorhanden: ${attached.map((f) => f.name).join(', ')}` : 'In diesem Chat hängt keine IPA.');
+    const ipa = file ? { kind: 'datei', id: file.id, name: file.name } : await newestIpa(api, repo);
+    if (!ipa) throw new Error(`In ${repo} gibt es keine IPA, weder in einer Veröffentlichung noch als Bau-Ergebnis mit „ipa“ im Namen. Bau zuerst eine oder nimm einen Anhang.`);
+    const view = this.lab.start(chatId, {
+      agentId, repo, device, signal, source: ipa,
+      dispatch: async (id) => {
+        if (!(await dispatchWorkflow(api, repo, LAB.workflow, { auftrag: id, server: this.getKey('origin') }))) throw Object.assign(new LabError(setupHint(repo)), { setup: repo });
+        this.addEvent(`📱 ${agentId ? this.displayName(agentId) : this.settings().userName || 'Du'}: „${ipa.name}“ startet im ${device}-Simulator.`, 'event', chatId);
+      },
+    });
+    return { view: await view, app: this.lab.state(chatId)?.app };
+  }
+
   #reviewKey(chatId, number) {
     return `review:${this.projectOf(chatId)?.repo}#${number}`;
   }
@@ -1430,11 +1503,11 @@ export class Room extends DurableObject {
     const repo = github?.repo ? await this.repoContext(github) : {};
     if (repo.branch) github.branches = { [github.repo]: repo.branch };
     const mayWrite = settings.agents[agentId].canWrite;
-    const all = [...taskTools(), ...memoryTools(), ...fileTools(), ...webTools(), ...projectTools(), ...jobTools(), ...routineTools(), ...serviceTools(), ...browserTools(), ...githubTools(), ...(client.generateImage ? veniceImageTools() : [])];
+    const all = [...taskTools(), ...memoryTools(), ...fileTools(), ...webTools(), ...projectTools(), ...jobTools(), ...routineTools(), ...serviceTools(), ...browserTools(), ...appTools(), ...githubTools(), ...(client.generateImage ? veniceImageTools() : [])];
     // Was jemand nicht benutzen darf, sieht er gar nicht erst. Projekte legt nur die Leitung an.
     // (Ohne githubRepo blendet der Hub alles aus, was ins Repository schreibt.)
     const hasTool = (name, connected) => {
-      if (/^(github_|repo_|ci_)/.test(name) && !connected) return false;
+      if (/^(github_|repo_|ci_|app_)/.test(name) && !connected) return false;
       if (name.startsWith('service_')) return this.connections.list().some((c) => c.id !== 'github');
       if (name.startsWith('browser_')) return this.browser.available && settings.browser;
       if (['repo_propose_change', 'repo_merge', 'repo_release'].includes(name) && !mayWrite) return false;
@@ -1464,7 +1537,7 @@ export class Room extends DurableObject {
     const system = buildSystemPrompt({
       agentId, settings: this.promptSettings(settings), project, tasks: this.listTasks({ openOnly: true, chatId }), memory: this.listMemory(project), activeAgents, lead,
       hasGithub: Boolean(github), repo, capabilities: client.capabilities, teamCapabilities, services: this.connections.list().filter((c) => c.id !== 'github').map((c) => c.label), job: this.job(chatId),
-      browser: this.browser.available && settings.browser ? { state: this.browser.state(chatId) } : null, routines: this.listRoutines().filter((r) => r.chatId === chatId).map((r) => ({ id: r.id, text: r.text, when: describeRoutine(r) })),
+      browser: this.browser.available && settings.browser ? { state: this.browser.state(chatId) } : null, app: this.lab.state(chatId), routines: this.listRoutines().filter((r) => r.chatId === chatId).map((r) => ({ id: r.id, text: r.text, when: describeRoutine(r) })),
     });
 
     const sees = seesImages(client);
@@ -1622,6 +1695,12 @@ export class Room extends DurableObject {
           this.addEvent(`🌐 ${agent.name} braucht dich im Browser: ${reason}`, 'event', chatId);
           return answer;
         },
+      },
+      app: {
+        start: (args) => this.startApp(chatId, args, { agentId, signal }),
+        command: (command) => this.lab.command(chatId, command, signal),
+        last: () => this.lab.last(chatId),
+        stop: () => this.lab.stop(chatId),
       },
       routines: {
         add: (args) => this.addRoutine(chatId, args, agentId),
@@ -2043,7 +2122,8 @@ export function approvalCategory(card, approvals = DEFAULT_APPROVALS, plan = {})
   if (card.name.startsWith('task_')) return approvals.tasks;
   if (card.name.startsWith('memory_')) return approvals.memory;
   if (plan.live) return approvals.live;
-  if (card.name.startsWith('repo_') || card.name === 'project_set') return approvals.github;
+  if (card.name.startsWith('repo_') || ['project_set', 'app_start'].includes(card.name)) return approvals.github;
+  if (card.name.startsWith('app_')) return 'auto'; // wirkt nur im Simulator
   if (card.name === 'service_call') return plan.read || plan.granted ? 'auto' : plan.foreign ? 'ask' : approvals.services;
   if (card.name === 'browser_handoff') return 'auto'; // zeigt eine eigene Karte
   if (card.name.startsWith('browser_')) return plan.read || plan.granted ? 'auto' : approvals.browser;

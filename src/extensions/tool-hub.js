@@ -95,6 +95,8 @@ function describe(name, args) {
       return 'Pull Request zum Veröffentlichen öffnen: ' + args.title;
     case 'job_start':
       return 'Auftrag beginnen: ' + args.goal;
+    case 'app_start':
+      return 'App im Simulator starten (Mac bei GitHub)';
     case 'file_create':
       return 'Datei schicken: ' + args.name;
     case 'routine_set':

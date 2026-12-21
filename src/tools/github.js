@@ -393,6 +393,39 @@ async function checkRuns(gh, sha) {
   return failed.length ? { state: 'rot', failed } : { state: 'grün' };
 }
 
+/** Neueste IPA eines Repositorys: aus einer Veröffentlichung oder einem Bau-Ergebnis, dessen Name „ipa“ enthält. */
+export async function newestIpa({ github, fetchImpl }, wanted) {
+  const gh = client({ github, fetchImpl }, { repo: wanted });
+  const [releases, artifacts] = await Promise.all([
+    gh.request('GET', '/releases?per_page=15'),
+    gh.request('GET', '/actions/artifacts?per_page=50').then((r) => r.artifacts || [], () => []),
+  ]);
+  const found = [
+    ...releases.flatMap((r) => r.assets.filter((a) => /\.ipa$/i.test(a.name)).map((a) => ({ kind: 'release', id: a.id, name: a.name, note: r.tag_name, at: a.updated_at || a.created_at }))),
+    ...artifacts.filter((a) => !a.expired && /ipa/i.test(a.name)).map((a) => ({ kind: 'artifact', id: a.id, name: a.name, note: a.workflow_run?.head_branch || '', at: a.created_at })),
+  ];
+  return found.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0] || null;
+}
+
+/** Kurzlebige Adresse einer IPA, die ohne Anmeldung funktioniert (für den Mac). */
+export async function ipaLocation({ github, fetchImpl }, wanted, { kind, id }) {
+  const gh = client({ github, fetchImpl }, { repo: wanted });
+  return gh.location(kind === 'release' ? `/releases/assets/${id}` : `/actions/artifacts/${id}/zip`);
+}
+
+/** Startet einen Ablauf auf dem Haupt-Branch. @returns {Promise<boolean>} false: Den Ablauf gibt es dort nicht. */
+export async function dispatchWorkflow({ github, fetchImpl }, wanted, workflow, inputs) {
+  const gh = client({ github, fetchImpl }, { repo: wanted });
+  const { default_branch: ref } = await gh.request('GET', '');
+  try {
+    await gh.request('POST', `/actions/workflows/${workflow}/dispatches`, { ref, inputs });
+    return true;
+  } catch (error) {
+    if (/GitHub (404|422)/.test(error.message)) return false;
+    throw error;
+  }
+}
+
 /** Für den Wächter: Stand der Tests auf dem Arbeitsstand. */
 export async function workBranchTests({ github, fetchImpl }) {
   const gh = client({ github, fetchImpl });
@@ -519,6 +552,14 @@ function client(ctx, { repo: wanted, timeoutMs = 30_000 } = {}) {
 
   return {
     request,
+    /** Wohin GitHub zum Herunterladen weiterleitet. */
+    async location(path) {
+      const response = await fetchImpl(`${root}${path}`, { headers: { ...headers, accept: 'application/octet-stream' }, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+      const target = response.headers.get('location');
+      await response.body?.cancel();
+      if (!target) throw new Error(`GitHub ${response.status}: kein Download möglich.`);
+      return target;
+    },
     /** Antwort ohne JSON (Archiv, Protokoll). */
     async raw(path, ms) {
       const response = await fetchImpl(`${root}${path}`, { headers, signal: AbortSignal.timeout(ms) });
