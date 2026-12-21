@@ -19,7 +19,7 @@ final class Fahrer: XCTestCase {
         while stoerungen < 8 {
             guard let befehl = senden(bericht) else {
                 stoerungen += 1
-                Thread.sleep(forTimeInterval: 2)
+                pause(2)
                 continue
             }
             stoerungen = 0
@@ -33,6 +33,11 @@ final class Fahrer: XCTestCase {
         }
     }
 
+    /// Warten, ohne den Haupt-Thread anzuhalten: Nur so erfährt XCTest, dass die App abgestürzt oder im Hintergrund ist.
+    private func pause(_ sekunden: Double) {
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: sekunden))
+    }
+
     // MARK: Befehle
 
     private func ausfuehren(_ aktion: String, _ b: [String: Any]) -> String? {
@@ -41,7 +46,7 @@ final class Fahrer: XCTestCase {
             guard let px = zahl(x), let py = zahl(y) else { return nil }
             return self.system.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: px, dy: py))
         }
-        let pause = zahl("sekunden") ?? 0.8
+        let danach = zahl("sekunden") ?? 0.8
         switch aktion {
         case "tippen": punkt("x", "y")?.tap()
         case "doppelt": punkt("x", "y")?.doubleTap()
@@ -51,7 +56,7 @@ final class Fahrer: XCTestCase {
         case "schreiben":
             if let feld = punkt("x", "y") {
                 feld.tap()
-                Thread.sleep(forTimeInterval: 0.7)
+                pause(0.7)
             }
             guard app.keyboards.firstMatch.waitForExistence(timeout: 2) else { return "Es ist kein Textfeld aktiv, nichts wurde geschrieben." }
             let loeschen = Int(zahl("loeschen") ?? 0)
@@ -66,7 +71,7 @@ final class Fahrer: XCTestCase {
         case "drehen": XCUIDevice.shared.orientation = XCUIDevice.shared.orientation.isLandscape ? .portrait : .landscapeLeft
         default: break
         }
-        Thread.sleep(forTimeInterval: min(max(pause, 0.2), 30))
+        pause(min(max(danach, 0.2), 30))
         return nil
     }
 
@@ -76,7 +81,7 @@ final class Fahrer: XCTestCase {
     private func ruhigeAnsicht(nr: Int) -> [String: Any] {
         var vorher = -1
         for _ in 0..<7 {
-            Thread.sleep(forTimeInterval: 2)
+            pause(2)
             let jetzt = ansicht(nr: nr)
             let anzahl = (jetzt["elemente"] as? [[String: Any]])?.count ?? 0
             if anzahl > 1 && anzahl == vorher || jetzt["zustand"] as? String == "beendet" { return jetzt }
@@ -160,14 +165,17 @@ final class Fahrer: XCTestCase {
         anfrage.setValue("Bearer \(env["LABOR_SCHEIN"] ?? "")", forHTTPHeaderField: "authorization")
         anfrage.setValue("application/json", forHTTPHeaderField: "content-type")
         var antwort: [String: Any]?
-        let fertig = DispatchSemaphore(value: 0)
+        var fertig = false
         URLSession.shared.dataTask(with: anfrage) { data, response, _ in
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if code == 200, let data { antwort = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] }
-            if code == 401 || code == 410 { antwort = ["aktion": "ende"] }
-            fertig.signal()
+            DispatchQueue.main.async {
+                if code == 200, let data { antwort = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] }
+                if code == 401 || code == 410 { antwort = ["aktion": "ende"] }
+                fertig = true
+            }
         }.resume()
-        _ = fertig.wait(timeout: .now() + 65)
+        let schluss = Date(timeIntervalSinceNow: 65)
+        while !fertig, Date() < schluss { RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.1)) }
         return antwort
     }
 

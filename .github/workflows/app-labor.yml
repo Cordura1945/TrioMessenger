@@ -34,11 +34,6 @@ jobs:
           repository: Cordura1945/TrioMessenger
           ref: ${{ github.repository == 'Cordura1945/TrioMessenger' && github.sha || 'main' }}
 
-      # Läuft im Hintergrund weiter, während der Rest vorbereitet wird.
-      - name: Simulator vorwärmen
-        working-directory: labor
-        run: python3 -c "import labor, subprocess; subprocess.run(['xcrun', 'simctl', 'boot', labor.simulator('iPhone')[0]['udid']])"
-
       - name: Xcode-Version
         id: xcode
         run: echo "stand=$(xcodebuild -version | tr '\n' ' ' | tr -c 'A-Za-z0-9.' '-')" >> "$GITHUB_OUTPUT"

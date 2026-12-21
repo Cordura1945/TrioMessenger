@@ -21,12 +21,21 @@ ARBEIT = pathlib.Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "labor"
 SERVER = os.environ.get("LABOR_SERVER", "").rstrip("/")
 
 
+class Beendet(Exception):
+    """In Trio wurde der Lauf inzwischen beendet."""
+
+
 def anfrage(weg, daten=None, schein=None, zeit=60):
     kopf = {"content-type": "application/json", "user-agent": "trio-labor"}
     if schein:
         kopf["authorization"] = f"Bearer {schein}"
-    with urllib.request.urlopen(urllib.request.Request(SERVER + weg, json.dumps(daten or {}).encode(), kopf), timeout=zeit) as antwort:
-        return json.loads(antwort.read() or b"{}")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(SERVER + weg, json.dumps(daten or {}).encode(), kopf), timeout=zeit) as antwort:
+            return json.loads(antwort.read() or b"{}")
+    except urllib.error.HTTPError as fehler:
+        if fehler.code == 410:
+            raise Beendet from fehler
+        raise
 
 
 def ausweis():
@@ -84,7 +93,7 @@ def protokollieren(udid, programm, schein, ende):
         if zeilen or berichte:
             try:
                 anfrage("/labor/protokoll", {"zeilen": [z for z in zeilen if not z.startswith("Filtering the log")], "absturz": "\n\n".join(map(absturz, berichte))[:12000]}, schein)
-            except (urllib.error.URLError, TimeoutError):
+            except (urllib.error.URLError, TimeoutError, Beendet):
                 pass
     strom.kill()
 
@@ -129,6 +138,8 @@ def main():
         anfrage("/labor/ende", {"fehler": str(fehler)}, schein)
         print("Mit dieser IPA geht es nicht.")
         return
+    except Beendet:
+        raise
     except Exception as fehler:
         anfrage("/labor/ende", {"fehler": f"Der Mac hatte ein Problem ({type(fehler).__name__}: {str(fehler)[:300]})."}, schein)
         raise
@@ -144,5 +155,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except Beendet:
+        print("In Trio beendet.")
     except urllib.error.HTTPError as fehler:
         sys.exit(f"Trio hat abgelehnt ({fehler.code}).")
