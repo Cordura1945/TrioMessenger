@@ -11,7 +11,7 @@ export function appTools() {
       name: 'app_start',
       permission: 'external',
       description:
-        'Startet eine selbst gebaute IPA (iPhone-App) im Simulator, damit du sie bedienen und beurteilen kannst. Ohne source: der neueste IPA-Anhang dieses Chats, sonst die neueste IPA aus dem Repository. Dauert etwa 5 Minuten, du wartest einfach. Danach siehst du den ersten Bildschirm. Apps aus dem App Store gehen nicht.',
+        'Startet eine selbst gebaute IPA (iPhone-App) im Simulator, damit du sie bedienen und beurteilen kannst. Ohne source: der neueste IPA-Anhang dieses Chats, sonst die neueste IPA aus dem Repository. Dauert meist 5 bis 8 Minuten, du wartest einfach. Danach siehst du den ersten Bildschirm. Apps aus dem App Store gehen nicht.',
       schema: {
         type: 'object',
         properties: {
