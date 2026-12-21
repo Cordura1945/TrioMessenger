@@ -19,6 +19,12 @@ src/
   room.js                   Chatraum: Speicher, Verbindung, Ausführen der Antworten
   team.js                   Wer ist wann dran und warum (reine Ablauflogik)
   projects.js               Projekte: Name, Beschreibung, Repository (ein Chat hat höchstens eins)
+  jobs.js                   Aufträge, die von Anfang bis Ende durchlaufen
+  connections.js            Zugänge zu Diensten per Karte (GitHub, Cloudflare, GitLab …)
+  browser.js                Gemeinsames Browserfenster (Chrome bei Cloudflare, ein Tab je Chat)
+  routines.js               Was Trio von selbst beginnt: Zeitplan und Test-Wächter
+  preview.js                Abgeschotteter Rahmen für die HTML-Vorschau
+  mcp.js                    Anmeldung und Werkzeuge von Diensten über MCP
   settings.js               Standardwerte, Grenzen, Prüfung, Umstellung alter Stände
   office.js                 Text aus Word, Excel und PowerPoint
   agents.js                 Die drei KI-Mitglieder (Name, Anbieter, Standardmodell, Rolle)
@@ -39,10 +45,12 @@ src/
 
   tools/                    Werkzeuge, die die KIs aufrufen können
     tasks.js                Aufgaben-Board
-    github.js               Repo lesen, PR-Diffs, Tests, Änderungen als Pull Request
+    github.js               Repo lesen, Tests, Pull Requests öffnen, zusammenführen, live stellen
     repo-search.js          Textsuche im ganzen Repo
-    files.js                Anhänge aus dem Chat öffnen (auch ältere Bilder)
-    projects.js             Aus einem Chat ein Projekt machen (immer mit Freigabe)
+    files.js                Anhänge öffnen (auch ältere Bilder), Dateien schicken
+    projects.js             Aus einem Chat ein Projekt machen
+    browser.js              Webseiten öffnen, bedienen, ansehen, um Hilfe bitten
+    services.js             Zugang anfordern, verbundene Dienste benutzen
     memory.js               Gedächtnis des Teams, Suche im Verlauf
     web.js                  Webseiten lesen (nur Links, die ein Mensch geschickt hat)
 
@@ -111,13 +119,56 @@ Vorher klären, ob der Anbieter diese Nutzung erlaubt.
   (dann auch Pull Requests). `AGENTS.md` aus dem Repo des Projekts bekommen alle KIs mit.
 - Jeder Chat hat ein eigenes Aufgaben-Board. Das Gedächtnis gilt überall oder nur im Projekt.
 - „Was sieht Claude?“ in den Einstellungen zeigt genau den Text, den eine KI bekommt.
-- Höchstens *n* KI-Antworten am Stück (Einstellungen), danach bist du wieder dran.
+- Höchstens *n* KI-Antworten am Stück (Einstellungen), danach bist du wieder dran. Für Aufträge gelten eigene Grenzen.
 - „Stopp“ bricht sofort ab. Antwortet eine KI mit `[PASS]`, erscheint nichts.
+
+## Aufträge: von Anfang bis Ende
+
+- Was mehr als eine Antwort braucht, läuft als Auftrag (🎯 über dem Eingabefeld): umsetzen, von einer zweiten KI
+  prüfen lassen, Tests abwarten, zusammenführen, nachsehen. Beim Warten auf Tests sieht der Server selbst nach.
+- Ein Auftrag übersteht Neustarts und Störungen. Er hält an, wenn er fertig ist, eine Frage an dich hat, nicht
+  vorankommt oder eine Grenze erreicht (Antworten, Dollar). Deine nächste Nachricht setzt ihn fort.
+- Zusammengeführt wird nur mit grünen Tests und nach der Prüfung, und nur genau der geprüfte Stand.
+- Rechte (Einstellungen → Ablauf): „Volle Rechte“ (Standard) geht bis live. Eine Karte gibt es dann nur noch bei neuen
+  Zugängen, Kaufen, Löschen und Kündigen, dem ersten Absenden von Angaben je Website, Live-Stellen ohne Tests,
+  Änderungen an `.github/` oder `AGENTS.md` und kostenpflichtigen Extras. Hat eine KI fremde Webseiten gelesen, fragt
+  sie vor der ersten Änderung bei einem Dienst einmal nach.
+- „Fertig“ gilt erst, wenn auch die Aufgaben erledigt sind, die im Auftrag angelegt wurden.
+
+## Routinen
+
+- „Prüf jeden Morgen um 8, ob die App läuft“: Trio beginnt den Auftrag dann von selbst.
+- „Beobachte die Tests“: Trio sieht alle 20 Minuten nach (kostet nichts) und weckt erst bei Rot eine KI.
+- Eine Tagesgrenze in Dollar verhindert, dass Routinen unbemerkt Geld ausgeben.
+
+## HTML-Vorschau
+
+- HTML-Dateien zeigen im Chat eine kleine Vorschau. Antippen öffnet sie groß zum Ausprobieren, mit Handy- und
+  Desktop-Breite, Code und Teilen. HTML-Codeblöcke haben dafür einen Knopf „Vorschau“.
+- Die KIs schicken Seiten mit `file_create`. Dateien derselben Nachricht (`style.css`, `app.js`) werden mitgeladen.
+- Die Vorschau ist abgeschottet: kein Zugriff auf Chat oder Anmeldung. Gespeichertes (`localStorage`) gilt nur, solange
+  sie offen ist. Die kleine Vorschau führt keine Skripte aus und lädt nichts von fremden Servern.
+
+## Gemeinsames Browserfenster
+
+- Ein echter Chrome bei Cloudflare (Browser Run, Bindung `BROWSER` in `wrangler.toml`). Öffnen: ✦ neben dem Eingabefeld.
+- Die KIs suchen, lesen, klicken und füllen aus; du siehst live zu. Tippst du ins Bild, steuerst du, und sie warten.
+- Für Anmeldungen, Codes und Bezahlen bittet die KI mit einer Karte um dich und macht danach weiter.
+- Jeder Chat hat seinen eigenen, getrennten Tab. Nach 3 Minuten ohne Bedienung schließt er sich, Anmeldungen darin enden damit.
+- Zeit bei Cloudflare: kostenlos 10 Minuten am Tag, mit Workers Paid 10 Stunden im Monat, dann 0,09 $ je Stunde.
+
+## Zugänge zu Diensten
+
+- Fehlt einer KI ein Zugang, erscheint eine Karte: „Annehmen“ öffnet die Bestätigung beim Dienst, danach arbeitet sie
+  von selbst weiter. Schlüssel kopiert niemand, und keine KI bekommt sie zu sehen.
+- GitHub: Beim ersten Mal legt Trio in deinem Konto eine eigene, private GitHub-App an, dann wählst du die Repositorys.
+  Ein eigenes Token geht weiterhin.
+- Cloudflare, GitLab, Notion, Linear, Sentry, Supabase oder jeder andere MCP-Server: Anmeldung per OAuth mit PKCE.
 
 ## Entwickeln
 
 ```sh
-bun test                  # Tests
+bun test                  # Tests (das Browserfenster nur mit Chromium, siehe test/chrome.js)
 node build.mjs            # baut src/ui.generated.js und dist/worker.js
 bun test/serve.js 8787    # lokale Vorschau mit simulierten KI-Antworten
 ```

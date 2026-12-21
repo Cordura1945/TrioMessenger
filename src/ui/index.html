@@ -139,6 +139,7 @@ mark{background:color-mix(in srgb,var(--accent) 45%,transparent);color:inherit;b
 .code{margin:6px 0;border-radius:11px;background:var(--code-bg);overflow:hidden;border:1px solid var(--line)}
 .me .code{border-color:transparent}
 .codehead{display:flex;align-items:center;justify-content:space-between;padding:4px 6px 4px 10px;font-size:11.5px;color:var(--muted);border-bottom:1px solid var(--line)}
+.codehead span{flex:1}
 .codehead button{border:0;background:none;color:var(--link);font-size:12.5px;padding:3px 6px;border-radius:6px}
 .codehead button:active{background:var(--panel2)}
 .bubble pre{margin:0;padding:8px 10px;overflow-x:auto;font-size:13px;line-height:1.4;-webkit-user-select:text;user-select:text;color:var(--text)}
@@ -188,6 +189,26 @@ mark{background:color-mix(in srgb,var(--accent) 45%,transparent);color:inherit;b
 .filecard b{display:block;font-weight:600;font-size:14.5px;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:200px}
 .filecard small{display:block;font-size:12px;opacity:.7}
 .filecard.gone{opacity:.55}
+.htmlcard{width:min(280px,100%);border-radius:14px;overflow:hidden;border:1px solid var(--line);background:color-mix(in srgb,var(--text) 7%,transparent);cursor:pointer}
+.htmlcard:active{filter:brightness(.94)}
+.hthumb{display:block;height:180px;overflow:hidden;background:#fff;border-bottom:1px solid var(--line)}
+.hthumb iframe{width:390px;height:251px;border:0;transform:scale(.7180);transform-origin:0 0;pointer-events:none;display:block}
+.hfoot{display:flex;align-items:center;gap:10px;padding:8px 10px}
+.hfoot .ficon{font-size:20px}
+.hfoot span{min-width:0;flex:1}
+.hfoot .ficon{flex:none}
+.hfoot b{display:block;font-weight:600;font-size:14.5px;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hfoot small{display:block;font-size:12px;opacity:.7}
+.hfoot em{font-style:normal;font-weight:600;font-size:13.5px;color:var(--link)}
+.me .hfoot em{color:inherit;text-decoration:underline}
+#previewSheet .panel{height:96%;max-height:96%}
+#previewSheet h2{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:18px;margin-right:10px}
+.pvbar{display:flex;gap:8px;align-items:center;padding:0 12px 10px}
+.pvbar .tabbar{flex:1;margin:0;position:static}
+.pvbar>button,.pvbar>a{padding:9px 12px;font-size:14px;flex:none;text-decoration:none}
+#previewStage{flex:1;min-height:0;overflow:hidden;background:#fff;position:relative}
+#previewStage iframe{border:0;width:100%;height:100%;display:block;transform-origin:0 0}
+#previewStage pre{margin:0;height:100%;overflow:auto;padding:12px 14px calc(env(safe-area-inset-bottom) + 14px);background:var(--code-bg);color:var(--text);font:12.5px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;box-sizing:border-box;-webkit-user-select:text;user-select:text}
 .meta.static{position:static;display:block;text-align:right;margin-top:2px}
 
 /* Eingabe */
@@ -199,7 +220,9 @@ footer{padding:6px 8px calc(env(safe-area-inset-bottom) + 6px);background:var(--
 .popover small{color:var(--muted);font-size:12.5px;margin-left:auto}
 .popover .qi{width:28px;text-align:center;font-size:18px}
 .popover .qt2{display:block;font-size:12.5px;color:var(--muted)}
-#approvals{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}
+#approvals{display:flex;flex-direction:column;gap:8px;margin-bottom:8px;max-height:calc(var(--app-h,100vh)*.48);overflow-y:auto}
+#approvals[hidden]{display:none}
+#approvals .approval{flex:none}
 .approval{background:var(--panel);border:1px solid var(--warn-line);border-radius:16px;padding:10px 12px;box-shadow:var(--shadow)}
 .approval .atext{font-size:14.5px;line-height:1.35}
 .approval .atext small{display:block;color:var(--muted);font-size:12.5px;margin-top:3px}
@@ -207,7 +230,33 @@ footer{padding:6px 8px calc(env(safe-area-inset-bottom) + 6px);background:var(--
 .approval summary{font-size:12.5px;color:var(--muted)}
 .approval pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px ui-monospace,Menlo,monospace;background:var(--code-bg);border-radius:8px;padding:8px;max-height:220px;overflow:auto;margin:6px 0 0}
 .approval .abtn{display:flex;gap:8px;margin-top:9px}
-.approval .abtn button{flex:1;padding:9px 10px;font-size:15px}
+.approval .abtn button,.approval .abtn a{flex:1;padding:9px 10px;font-size:15px}
+.approval .abtn a{text-align:center;text-decoration:none}
+#jobBar{display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:8px 8px 8px 12px;margin-bottom:8px;font-size:13.5px;line-height:1.3}
+#jobBar[hidden]{display:none}
+#jobBar div{flex:1;min-width:0}
+#jobBar b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+#jobBar small{color:var(--muted);font-size:12.5px}
+#jobBar button{padding:7px 12px;font-size:13.5px}
+#browserBar{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:8px 12px;margin-bottom:8px;font:13.5px/1.3 inherit;font-family:inherit}
+#browserBar[hidden]{display:none}
+#browserBar span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#browserBar b{color:var(--link);font-weight:600}
+#browserSheet .panel{height:96%;max-height:96%}
+.bnav{display:flex;gap:6px;align-items:center;padding:10px 10px 8px}
+.bnav input{flex:1;min-width:0;padding:9px 12px;font-size:15px}
+.bstate{display:flex;align-items:center;gap:8px;padding:0 14px 8px;font-size:13.5px;color:var(--muted)}
+.bstate span{flex:1;min-width:0}
+.bstate button{padding:8px 14px;font-size:14px}
+#browserStage{flex:1;min-height:0;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;background:var(--code-bg);overflow:hidden;position:relative}
+#browserView{max-width:100%;max-height:100%;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;display:block}
+#browserStage.mine{box-shadow:inset 0 0 0 2px var(--accent)}
+#browserStage>*{grid-area:1/1}
+#browserEmpty{color:var(--muted);font-size:14.5px;text-align:center;padding:24px;max-width:300px}
+#browserDialog{position:absolute;inset:auto 12px 12px}
+.bkeys{display:flex;gap:6px;padding:8px 10px calc(env(safe-area-inset-bottom) + 8px)}
+.bkeys input{flex:1;min-width:0;padding:10px 12px;font-size:16px}
+.bkeys button{padding:0 13px;min-height:42px;font-size:16px;flex:none}
 #pending{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 8px 46px;scrollbar-width:none}
 #pending::-webkit-scrollbar{display:none}
 .pend{position:relative;flex:none;width:78px;height:78px;border-radius:12px;background:var(--panel2);overflow:hidden;border:1px solid var(--line);display:flex;flex-direction:column;justify-content:flex-end}
@@ -230,8 +279,8 @@ footer{padding:6px 8px calc(env(safe-area-inset-bottom) + 6px);background:var(--
 .attach{width:38px;height:40px;border-radius:50%;border:0;background:none;color:var(--muted);display:grid;place-items:center;flex:none;padding:0}
 .attach svg{width:25px;height:25px}
 .attach:active{color:var(--accent)}
-.field-wrap{flex:1;display:flex;align-items:flex-end;background:var(--panel2);border-radius:21px;padding:0 14px;min-height:40px;border:1px solid var(--line);margin-left:2px}
-.composer textarea{flex:1;border:0;background:none;resize:none;outline:none;font-size:16.5px;line-height:1.35;max-height:150px;padding:9px 0}
+.field-wrap{flex:1;min-width:0;display:flex;align-items:flex-end;background:var(--panel2);border-radius:21px;padding:0 14px;min-height:40px;border:1px solid var(--line);margin-left:2px}
+.composer textarea{flex:1;min-width:0;border:0;background:none;resize:none;outline:none;font-size:16.5px;line-height:1.35;max-height:150px;padding:9px 0}
 .composer textarea::placeholder{color:var(--faint)}
 .send{width:40px;height:40px;margin-left:4px;border-radius:50%;border:0;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;flex:none;transition:opacity .15s,transform .15s}
 .send:active{transform:scale(.92)}
@@ -354,6 +403,8 @@ table.usage td:first-child,table.usage th:first-child{text-align:left}
     <footer>
       <div id="mentionBox" class="popover" hidden></div>
       <div id="quickBox" class="popover" hidden></div>
+      <div id="jobBar" hidden></div>
+      <button id="browserBar" type="button" hidden></button>
       <div id="approvals" hidden></div>
       <div id="pending" hidden></div>
       <div class="chips" id="chips"></div>
@@ -386,6 +437,23 @@ table.usage td:first-child,table.usage th:first-child{text-align:left}
     <div class="panel" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
       <div class="panel-head"><h2 id="settingsTitle">Einstellungen</h2><button class="secondary" data-close>Fertig</button></div>
       <div class="panel-body" id="settingsBody"></div>
+    </div>
+  </div>
+
+  <div class="sheet" id="browserSheet" hidden>
+    <div class="panel" role="dialog" aria-modal="true" aria-label="Gemeinsames Browserfenster">
+      <form class="bnav" id="browserForm"><button class="iconbtn" type="button" id="browserBack" aria-label="Zurück"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button><input class="field" id="browserUrl" placeholder="Adresse oder Suche" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" aria-label="Adresse oder Suche"><button class="secondary" type="button" data-close>Fertig</button></form>
+      <div class="bstate"><span id="browserState"></span><button class="secondary" type="button" id="browserViewBtn"></button><button class="primary" type="button" id="browserRelease" hidden></button></div>
+      <div id="browserStage"><img id="browserView" alt="Live-Bild der Webseite" draggable="false" hidden><div id="browserEmpty"></div><div id="browserDialog" class="approval" hidden></div></div>
+      <div class="bkeys"><input class="field" id="browserText" placeholder="Feld antippen" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" aria-label="Text für die Webseite"><button class="secondary" type="button" id="browserType">Einfügen</button><button class="secondary" type="button" data-bkey="Backspace" aria-label="Löschen">⌫</button><button class="secondary" type="button" data-bkey="Enter" aria-label="Eingabetaste">⏎</button></div>
+    </div>
+  </div>
+
+  <div class="sheet" id="previewSheet" hidden>
+    <div class="panel" role="dialog" aria-modal="true" aria-labelledby="previewTitle">
+      <div class="panel-head"><h2 id="previewTitle"></h2><button class="secondary" data-close>Fertig</button></div>
+      <div class="pvbar"><div class="tabbar" role="tablist"><button type="button" role="tab" data-pv="seite">Vorschau</button><button type="button" role="tab" data-pv="code">Code</button></div><button class="secondary" type="button" id="previewWide"></button><button class="secondary" type="button" id="previewReload" aria-label="Neu laden">↻</button><button class="secondary" type="button" id="previewCopy">Kopieren</button><a class="secondary" id="previewShare" target="_blank" rel="noopener">Teilen</a></div>
+      <div id="previewStage"></div>
     </div>
   </div>
 
@@ -488,7 +556,7 @@ const state = {
   messages: [], tasks: [], settings: null, agents: {}, order: [], credentials: {}, usage: {},
   busy: false, typing: [], drafts: {}, models: {}, replyTo: null, actionFor: null, unseen: 0,
   fileInfo: null, pending: [], deleted: new Set(), activity: {}, fileList: null,
-  login: {}, grokPoll: null, approvals: [],
+  login: {}, grokPoll: null, approvals: [], connects: [], connections: [], services: [], jobs: [], browserTabs: [], browserReady: false, routines: [],
   chats: [], chatId: Number(load('trio.chat')) || null, messagesByChat: {}, runsByChat: {}, unread: {},
   lastSpeaker: {}, search: '', memory: [], projects: [], openSteps: new Set(), openAgents: null, settingsTab: 'team',
 };
@@ -559,7 +627,8 @@ function render(text) {
   for (let k = 0; k < parts.length; k += 2) {
     if ((k / 2) % 2 === 0) { out += blocks(parts[k]); continue; }
     const lang = (parts[k - 1] || '').trim();
-    out += `<div class="code"><div class="codehead"><span>${esc(lang || 'Code')}</span><button type="button" data-copy>Kopieren</button></div><pre><code>${esc(parts[k].replace(/\n$/, ''))}</code></pre></div>`;
+    const html = /^(html?|svg)$/i.test(lang) || /^\s*<(!doctype html|html|svg)\b/i.test(parts[k]);
+    out += `<div class="code"><div class="codehead"><span>${esc(lang || 'Code')}</span>${html ? '<button type="button" data-preview-code>Vorschau</button>' : ''}<button type="button" data-copy>Kopieren</button></div><pre><code>${esc(parts[k].replace(/\n$/, ''))}</code></pre></div>`;
   }
   return out;
 }
@@ -640,7 +709,7 @@ function onMessage(m) {
       state.messagesByChat = {};
       state.runsByChat = {};
       for (const [id, r] of Object.entries(m.runs || {})) Object.assign(runOf(Number(id)), { busy: r.busy, typing: r.typing });
-      Object.assign(state, { messages: m.messages, tasks: m.tasks, memory: m.memory || [], projects: m.projects || [], busy: m.busy, typing: m.typing, drafts: {}, fileInfo: m.files || null, approvals: m.approvals || [] });
+      Object.assign(state, { messages: m.messages, tasks: m.tasks, memory: m.memory || [], projects: m.projects || [], busy: m.busy, typing: m.typing, drafts: {}, fileInfo: m.files || null, approvals: m.approvals || [], connects: m.connects || [], connections: m.connections || [], services: m.services || [], jobs: m.jobs || [], browserTabs: m.browserTabs || [] });
       renderApprovals();
       if (m.grokLogin) { onGrokLogin(m.grokLogin); setTimeout(() => grokPollTick(true), 300); }
       $('attachBtn').hidden = !state.fileInfo;
@@ -648,6 +717,7 @@ function onMessage(m) {
       showChat();
       banner('');
       renderAll();
+      if (!$('browserSheet').hidden) watchBrowser(true); // nach einem Verbindungsabbruch weiter zusehen
       if (!Object.values(state.agents).some((a) => a.ready)) openSettings();
       return;
     case 'reaction': {
@@ -677,6 +747,25 @@ function onMessage(m) {
       if (!state.approvals.some((a) => a.id === m.card.id)) state.approvals.push(m.card);
       native({ type: 'haptic', style: 'heavy' });
       return renderApprovals();
+    case 'connections': {
+      const more = m.connects.length > state.connects.length;
+      Object.assign(state, { connects: m.connects, connections: m.connections });
+      if (more) native({ type: 'haptic', style: 'heavy' });
+      renderApprovals();
+      if (!$('settingsSheet').hidden) renderSettings();
+      return;
+    }
+    case 'browser': {
+      const asked = (tabs) => tabs.filter((t) => t.handoff).length;
+      if (asked(m.tabs) > asked(state.browserTabs)) native({ type: 'haptic', style: 'heavy' });
+      state.browserTabs = m.tabs;
+      renderApprovals();
+      return renderBrowser();
+    }
+    case 'browser_frame': return onBrowserFrame(m);
+    case 'browser_field': return onBrowserField(m.field);
+    case 'routines': state.routines = m.routines; if (!$('settingsSheet').hidden) renderSettings(); return;
+    case 'jobs': state.jobs = m.jobs; return renderJob();
     case 'approval_done': state.approvals = state.approvals.filter((a) => a.id !== m.id); return renderApprovals();
     case 'chats':
       state.chats = m.chats;
@@ -707,7 +796,7 @@ function onMessage(m) {
   }
 }
 function applySettings(m) {
-  Object.assign(state, { settings: m.settings, agents: m.agents, order: m.order, credentials: m.credentials, usage: m.usage, fileUsage: m.fileUsage, passwordFromSecret: m.passwordFromSecret, limits: m.limits });
+  Object.assign(state, { settings: m.settings, agents: m.agents, order: m.order, credentials: m.credentials, usage: m.usage, fileUsage: m.fileUsage, passwordFromSecret: m.passwordFromSecret, limits: m.limits, browserReady: m.browserReady, routines: m.routines || [] });
 }
 
 // ---------- Anmeldung
@@ -733,7 +822,7 @@ $('loginForm').onsubmit = (e) => {
 function showChat() { $('login').hidden = true; $('chat').hidden = false; }
 
 // ---------- Darstellung
-function renderAll() { renderTabs(); renderHeader(); renderChips(); updatePlaceholder(); updateSend(); renderList(true); renderTasks(); }
+function renderAll() { renderTabs(); renderHeader(); renderChips(); updatePlaceholder(); updateSend(); renderList(true); renderTasks(); renderJob(); renderBrowser(); }
 
 // ---------- Chats als Tabs
 function renderTabs() {
@@ -756,7 +845,7 @@ function switchChat(id) {
   hideMentions();
   if (!$('searchBar').hidden) { $('searchBar').hidden = true; state.search = ''; }
   if (!state.messagesByChat[id]) send({ type: 'open_chat', chatId: id });
-  renderTabs(); renderHeader(); renderChips(); updatePlaceholder(); updateSend(); renderList(true);
+  renderTabs(); renderHeader(); renderChips(); updatePlaceholder(); updateSend(); renderList(true); renderJob(); renderBrowser();
 }
 $('tabs').onclick = (e) => {
   if (e.target.closest('[data-chat-new]')) return openChatSheet(null);
@@ -888,17 +977,31 @@ function renderList(forceScroll) {
       : 'Noch keine KI in diesem Chat. Tippe oben auf den Namen, um jemanden dazuzuholen.'}</p><div class="qrow">${members.length ? QUICK.slice(0, 3).map((q, i) => `<button class="qbtn" type="button" data-quick="${i}">${q.icon} ${esc(q.label)}</button>`).join('') : ''}</div></div>`;
     return;
   }
-  let html = '';
+  const rows = [];
   let lastDay = '';
   items.forEach((m, i) => {
     const day = new Date(m.ts).toDateString();
-    if (day !== lastDay) { html += `<div class="day">${esc(dayLabel(m.ts))}</div>`; lastDay = day; }
-    if (m.kind !== 'chat') { html += `<div class="event ${m.kind === 'error' ? 'error' : ''}">${inline(m.text)}</div>`; return; }
-    html += bubbleHtml(m, !sameGroup(items[i - 1], m), !sameGroup(m, items[i + 1]));
+    if (day !== lastDay) { rows.push([`tag ${day}`, `<div class="day">${esc(dayLabel(m.ts))}</div>`]); lastDay = day; }
+    const key = m.id ? `m${m.id}` : `neu ${m.author}`;
+    rows.push([key, m.kind === 'chat' ? bubbleHtml(m, !sameGroup(items[i - 1], m), !sameGroup(m, items[i + 1])) : `<div class="event ${m.kind === 'error' ? 'error' : ''}">${inline(m.text)}</div>`]);
   });
-  list.innerHTML = html;
+  patchList(list, rows);
   if (stick) { list.scrollTop = list.scrollHeight; state.stick = true; }
   $('toBottom').hidden = nearBottom();
+}
+/** Tauscht nur die Zeilen aus, die sich geändert haben. Sonst lüden Bilder und Vorschauen bei jedem Zeichen neu. */
+function patchList(list, rows) {
+  const keys = new Set(rows.map(([key]) => key));
+  let node = list.firstChild;
+  for (const [key, html] of rows) {
+    while (node && !keys.has(node.rowKey)) { const gone = node; node = node.nextSibling; gone.remove(); }
+    if (node?.rowKey === key && node.rowHtml === html) { node = node.nextSibling; continue; }
+    const box = document.createElement('template');
+    box.innerHTML = html;
+    const fresh = Object.assign(box.content.firstElementChild, { rowKey: key, rowHtml: html });
+    if (node?.rowKey === key) { node.replaceWith(fresh); node = fresh.nextSibling; } else list.insertBefore(fresh, node);
+  }
+  while (node) { const gone = node; node = node.nextSibling; gone.remove(); }
 }
 const FILE_ICONS = [
   [/pdf/, '📕'], [/sheet|excel|csv/, '📊'], [/word|document/, '📝'], [/presentation|powerpoint/, '📽'],
@@ -982,6 +1085,8 @@ function filesHtml(files) {
     if (/^image\/(png|jpe?g|gif|webp|svg\+xml|heic)$/.test(f.mime)) return `<a href="${url}" target="_blank" rel="noopener"><img class="media" src="${url}" alt="${esc(f.name)}" loading="lazy"></a>`;
     if (/^video\//.test(f.mime)) return `<video class="media" src="${url}" controls playsinline preload="metadata"></video>`;
     if (/^audio\//.test(f.mime)) return `<audio src="${url}" controls preload="metadata"></audio>`;
+    // Kleine Vorschau ohne Skripte; die richtige öffnet sich beim Antippen.
+    if (f.mime === 'text/html') return `<div class="htmlcard" role="button" tabindex="0" data-preview-file="${esc(f.id)}" aria-label="${esc(f.name)} ansehen"><span class="hthumb"><iframe src="${url}?klein" sandbox="" loading="lazy" scrolling="no" tabindex="-1" aria-hidden="true"></iframe></span><span class="hfoot"><span class="ficon">🌐</span><span><b>${esc(f.name)}</b><small>${formatBytes(f.size)}</small></span><em>Ansehen</em></span></div>`;
     const icon = (FILE_ICONS.find(([re]) => re.test(f.mime)) || [null, '📎'])[1];
     return `<a class="filecard" href="${url}" target="_blank" rel="noopener"><span class="ficon">${icon}</span><span><b>${esc(f.name)}</b><small>${formatBytes(f.size)}</small></span></a>`;
   }).join('') + '</div>';
@@ -1021,6 +1126,8 @@ function updateNewBadge() { $('newBadge').hidden = !state.unseen; $('newBadge').
 ['load', 'loadedmetadata'].forEach((type) => $('list').addEventListener(type, (e) => {
   if (state.stick && /^(IMG|VIDEO)$/.test(e.target.tagName)) $('list').scrollTop = $('list').scrollHeight;
 }, true));
+// Auch wenn unten Karten dazukommen und der Verlauf dadurch kleiner wird.
+new ResizeObserver(() => { if (state.stick) $('list').scrollTop = $('list').scrollHeight; }).observe($('list'));
 $('list').addEventListener('scroll', () => {
   const near = nearBottom();
   state.stick = near;
@@ -1095,6 +1202,10 @@ $('list').addEventListener('click', async (e) => {
     try { await navigator.clipboard.writeText(code); copy.textContent = 'Kopiert'; native({ type: 'haptic', style: 'light' }); setTimeout(() => { copy.textContent = 'Kopieren'; }, 1400); } catch { banner('Kopieren nicht möglich.', true); }
     return;
   }
+  const code = e.target.closest('[data-preview-code]');
+  if (code) return openHtml({ name: 'Vorschau', html: code.closest('.code').querySelector('code').textContent });
+  const file = e.target.closest('[data-preview-file]');
+  if (file) return openHtmlFile(file.dataset.previewFile);
   const star = e.target.closest('[data-star]');
   if (star) return insertMention(mentionWord(star.dataset.star));
   const quick = e.target.closest('[data-quick]');
@@ -1161,11 +1272,11 @@ $('quickBtn').onclick = () => {
   const box = $('quickBox');
   if (!box.hidden) { box.hidden = true; return; }
   hideMentions();
-  box.innerHTML = QUICK.map((q, i) => (q.free && currentProject() ? '' : `<button type="button" data-quick="${i}"><span class="qi">${q.icon}</span><span>${esc(q.label)}<span class="qt2">${esc(q.hint)}</span></span><small>${q.all ? '@alle' : '@' + esc(quickTarget(q))}</small></button>`)).join('');
+  box.innerHTML = (state.browserReady && state.settings?.browser ? '<button type="button" data-browser><span class="qi">🌐</span><span>Browser öffnen<span class="qt2">Gemeinsam mit den KIs auf einer Webseite</span></span></button>' : '') + QUICK.map((q, i) => (q.free && currentProject() ? '' : `<button type="button" data-quick="${i}"><span class="qi">${q.icon}</span><span>${esc(q.label)}<span class="qt2">${esc(q.hint)}</span></span><small>${q.all ? '@alle' : '@' + esc(quickTarget(q))}</small></button>`)).join('');
   box.hidden = false;
 };
 $('quickBox').addEventListener('pointerdown', (e) => e.preventDefault());
-$('quickBox').onclick = (e) => { const b = e.target.closest('[data-quick]'); if (b) useQuick(Number(b.dataset.quick)); };
+$('quickBox').onclick = (e) => { if (e.target.closest('[data-browser]')) return openBrowser(); const b = e.target.closest('[data-quick]'); if (b) useQuick(Number(b.dataset.quick)); };
 document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#quickBox, #quickBtn')) $('quickBox').hidden = true; });
 
 function setReply(msg) {
@@ -1198,10 +1309,28 @@ function updateSend() {
 }
 
 // ---------- Freigaben
+function connectCard(c) {
+  const color = COLORS[c.agentId] || OTHER;
+  const chat = state.chats.length > 1 && c.chatName ? `Chat: ${esc(c.chatName)} · ` : '';
+  const what = c.who ? `<b style="color:${color.fg}">🔗 ${esc(c.who)}</b> braucht ${c.more ? 'mehr Rechte bei' : 'Zugang zu'} <b>${esc(c.label)}</b>${c.reason ? `: ${esc(c.reason)}` : ''}` : `<b>🔗 ${esc(c.label)}</b> ${c.more ? 'anpassen' : 'verbinden'}`;
+  return `<div class="approval">
+    <div class="atext">${what}<small>${chat}${c.known ? `${esc(c.can)}. Du bestätigst direkt bei ${esc(c.label)}.` : `⚠️ Trio kennt diesen Dienst nicht. Nimm nur an, wenn du ${esc(c.host)} vertraust.`}</small></div>
+    <div class="abtn"><button class="secondary" type="button" data-refuse="${esc(c.id)}">Ablehnen</button><a class="primary" href="${esc(c.url)}" target="_blank" rel="noopener" data-accept="${esc(c.id)}">Annehmen</a></div>
+  </div>`;
+}
+function handoffCard(t) {
+  const { agentId, reason } = t.handoff;
+  const chat = state.chats.length > 1 ? `Chat: ${esc(state.chats.find((c) => c.id === t.chatId)?.name || '')} · ` : '';
+  return `<div class="approval">
+    <div class="atext"><b style="color:${(COLORS[agentId] || OTHER).fg}">🌐 ${esc(agentName(agentId))}</b> braucht dich im Browser: ${esc(reason)}<small>${chat}${esc(hostOf(t.url))}. Was du eintippst, sehen die KIs nicht.</small></div>
+    <div class="abtn"><button class="secondary" type="button" data-handoff-no="${t.chatId}">Ablehnen</button><button class="primary" type="button" data-handoff="${t.chatId}">Browser öffnen</button></div>
+  </div>`;
+}
 function renderApprovals() {
   const box = $('approvals');
-  box.hidden = !state.approvals.length;
-  box.innerHTML = state.approvals.map((a) => {
+  const asks = state.browserTabs.filter((t) => t.handoff);
+  box.hidden = !state.approvals.length && !state.connects.length && !asks.length;
+  box.innerHTML = asks.map(handoffCard).join('') + state.connects.map(connectCard).join('') + state.approvals.map((a) => {
     const c = COLORS[a.agentId] || OTHER;
     const cost = a.paid ? ` · Kosten: ${a.cost == null ? 'unbekannt' : `ca. ${a.cost} ${esc(a.currency)}`}` : '';
     return `<div class="approval">
@@ -1211,12 +1340,191 @@ function renderApprovals() {
     </div>`;
   }).join('');
 }
+/** Zugangskarten gibt es über dem Eingabefeld und in den Einstellungen. */
+function onConnectClick(e) {
+  const refuse = e.target.closest('[data-refuse]');
+  if (refuse) { refuse.disabled = true; send({ type: 'connect_refuse', id: refuse.dataset.refuse }); return true; }
+  const accept = e.target.closest('[data-accept]');
+  if (!accept) return false;
+  // In der iPhone-App im Anmeldefenster statt in Safari: Es schließt sich danach von selbst.
+  if ((window.TRIO_NATIVE?.features || []).includes('oauth')) {
+    e.preventDefault();
+    state.connecting = true;
+    native({ type: 'oauth', url: `${accept.href}&app=1`, port: 1455, path: '/auth/callback' });
+  }
+  return true;
+}
 $('approvals').onclick = (e) => {
+  if (onConnectClick(e)) return;
+  const go = e.target.closest('[data-handoff]');
+  if (go) { const id = Number(go.dataset.handoff); if (id !== state.chatId) switchChat(id); return openBrowser(); }
+  const no = e.target.closest('[data-handoff-no]');
+  if (no) return send({ type: 'browser_input', chatId: Number(no.dataset.handoffNo), kind: 'refuse' });
   const b = e.target.closest('[data-decide]');
   if (!b) return;
   b.disabled = true;
   send({ type: 'approval_decide', id: b.dataset.decide, allow: b.dataset.allow === '1' });
 };
+
+// ---------- Auftrag
+function renderJob() {
+  const job = state.jobs.find((j) => j.chatId === state.chatId);
+  $('jobBar').hidden = !job;
+  if (!job) return;
+  const status = { 'läuft': 'läuft', frage: 'wartet auf deine Antwort', pause: 'angehalten, schreib „weiter“', wartet: job.pr ? `wartet auf die Tests von PR #${job.pr}` : `geht weiter um ${time(job.wakeAt)}` }[job.state];
+  $('jobBar').innerHTML = `<div><b>🎯 ${esc(job.goal)}</b><small>${status}${job.steps ? ` · ${job.steps} ${job.steps === 1 ? 'Schritt' : 'Schritte'}` : ''}${job.spent ? ` · ≈ ${job.spent.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $` : ''}${job.note ? `<br>${esc(job.note)}` : ''}</small></div><button type="button" class="secondary" id="jobStop">Beenden</button>`;
+}
+$('jobBar').onclick = (e) => {
+  if (e.target.id === 'jobStop' && confirm('Auftrag beenden? Was schon erledigt ist, bleibt.')) send({ type: 'stop', chatId: state.chatId });
+};
+
+// ---------- Vorschau von HTML (Dateien und Codeblöcke), siehe src/preview.js
+const preview = { name: '', html: '', id: null, mode: 'seite', wide: false, sent: false };
+const WIDE = 1100;
+async function openHtmlFile(id) {
+  const f = state.messages.flatMap((m) => m.files || []).find((x) => x.id === id);
+  if (!f) return;
+  const html = await fetch(fileUrl(f)).then((r) => (r.ok ? r.text() : null)).catch(() => null);
+  if (html === null) { banner('Die Datei lässt sich gerade nicht laden.', true); setTimeout(() => banner(''), 2500); return; }
+  openHtml({ name: f.name, html, id });
+}
+function openHtml({ name, html, id = null }) {
+  Object.assign(preview, { name, html, id, mode: 'seite', wide: false });
+  $('previewTitle').textContent = name;
+  openSheet('previewSheet');
+  renderHtml();
+}
+function renderHtml() {
+  const page = preview.mode === 'seite';
+  document.querySelectorAll('[data-pv]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.pv === preview.mode)));
+  $('previewWide').hidden = $('previewReload').hidden = !page;
+  $('previewWide').textContent = preview.wide ? 'Handy' : 'Desktop';
+  $('previewCopy').hidden = page;
+  $('previewShare').hidden = !preview.id;
+  if (preview.id) $('previewShare').href = `/files/${encodeURIComponent(preview.id)}/${encodeURIComponent(preview.name)}`;
+  const stage = $('previewStage');
+  if (!page) { const pre = document.createElement('pre'); pre.textContent = preview.html; return stage.replaceChildren(pre); }
+  const frame = document.createElement('iframe');
+  frame.title = `Vorschau von ${preview.name}`;
+  frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock');
+  frame.src = `/vorschau/${encodeURIComponent(preview.id || 'code')}/`;
+  preview.sent = false;
+  stage.replaceChildren(frame);
+  fitHtml();
+}
+/** Desktop: Die Seite bekommt eine breite Fläche und wird verkleinert gezeigt. */
+function fitHtml() {
+  const stage = $('previewStage');
+  const frame = stage.querySelector('iframe');
+  if (!frame) return;
+  const scale = preview.wide ? Math.min(1, stage.clientWidth / WIDE) : 1;
+  frame.style.cssText = scale < 1 ? `width:${WIDE}px;height:${Math.ceil(stage.clientHeight / scale)}px;transform:scale(${scale})` : '';
+}
+addEventListener('message', (e) => {
+  const frame = $('previewStage').querySelector('iframe');
+  if (e.data !== 'vorschau-bereit' || !frame || e.source !== frame.contentWindow || preview.sent) return;
+  preview.sent = true;
+  frame.contentWindow.postMessage({ vorschau: preview.html }, '*');
+});
+addEventListener('resize', fitHtml);
+$('previewSheet').addEventListener('click', (e) => { const b = e.target.closest('[data-pv]'); if (b && b.dataset.pv !== preview.mode) { preview.mode = b.dataset.pv; renderHtml(); } });
+$('previewWide').onclick = () => { preview.wide = !preview.wide; $('previewWide').textContent = preview.wide ? 'Handy' : 'Desktop'; fitHtml(); };
+$('previewReload').onclick = renderHtml;
+$('previewCopy').onclick = async () => { try { await navigator.clipboard.writeText(preview.html); $('previewCopy').textContent = 'Kopiert'; setTimeout(() => { $('previewCopy').textContent = 'Kopieren'; }, 1400); } catch { banner('Kopieren nicht möglich.', true); } };
+$('list').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches?.('[data-preview-file]')) openHtmlFile(e.target.dataset.previewFile); });
+
+// ---------- Gemeinsames Browserfenster
+const hostOf = (url) => { try { return new URL(url).host || 'leere Seite'; } catch { return 'leere Seite'; } };
+const isBlank = (tab) => !tab?.url || tab.url === 'about:blank';
+const browserTab = () => state.browserTabs.find((t) => t.chatId === state.chatId) || null;
+const browserInput = (kind, more = {}) => send({ type: 'browser_input', chatId: state.chatId, kind, ...more });
+function watchBrowser(on) {
+  if (on) send({ type: 'browser_show', chatId: state.chatId });
+  send({ type: 'browser_watch', chatId: on ? state.chatId : null });
+}
+function openBrowser() {
+  $('quickBox').hidden = true;
+  $('browserView').hidden = true;
+  $('browserUrl').value = '';
+  openSheet('browserSheet');
+  watchBrowser(true);
+  renderBrowser();
+}
+function renderBrowser() {
+  const tab = browserTab();
+  const bar = $('browserBar');
+  bar.hidden = !tab || Boolean(tab.handoff);
+  if (tab) bar.innerHTML = `<span>🌐 ${tab.by === 'mensch' ? 'Du steuerst' : tab.agentId ? `${esc(agentName(tab.agentId))} im Browser` : 'Browser offen'}: ${esc(tab.title || hostOf(tab.url))}</span><b>Ansehen</b>`;
+  if ($('browserSheet').hidden) return;
+  const mine = tab?.by === 'mensch';
+  if (document.activeElement !== $('browserUrl')) $('browserUrl').value = tab && tab.url !== 'about:blank' ? tab.url : '';
+  $('browserStage').classList.toggle('mine', mine);
+  $('browserState').textContent = !tab ? 'Der Browser startet …' : tab.handoff ? `${agentName(tab.handoff.agentId)} wartet: ${tab.handoff.reason}` : mine ? 'Du steuerst, die KIs warten.' : tab.loading ? 'Lädt …' : state.busy && tab.agentId ? `${agentName(tab.agentId)} arbeitet. Tippe ins Bild, um zu übernehmen.` : 'Bereit. Tippe ins Bild oder gib eine Adresse ein.';
+  $('browserRelease').hidden = !mine && !tab?.handoff;
+  $('browserRelease').textContent = tab?.handoff ? 'Erledigt, weiter' : 'Zurückgeben';
+  $('browserViewBtn').hidden = !tab;
+  $('browserViewBtn').textContent = tab?.view === 'desktop' ? 'Handy' : 'Desktop';
+  const blank = isBlank(tab);
+  if (blank) $('browserView').hidden = true;
+  $('browserEmpty').hidden = !blank && !$('browserView').hidden;
+  $('browserEmpty').textContent = blank ? 'Gib oben eine Adresse oder Suchwörter ein. Die KIs sehen, was du öffnest, und können hier mitarbeiten.' : 'Das Bild kommt gleich …';
+  $('browserDialog').hidden = !tab?.dialog;
+  if (tab?.dialog) $('browserDialog').innerHTML = `<div class="atext">Die Seite fragt: ${esc(tab.dialog.message)}</div><div class="abtn"><button class="secondary" type="button" data-bdialog="nein">Abbrechen</button><button class="primary" type="button" data-bdialog="ja">OK</button></div>`;
+}
+function onBrowserFrame(m) {
+  if (m.chatId !== state.chatId || $('browserSheet').hidden || isBlank(browserTab())) return;
+  $('browserView').src = `data:image/jpeg;base64,${m.jpeg}`;
+  $('browserView').hidden = false;
+  $('browserEmpty').hidden = true;
+}
+function onBrowserField(field) {
+  $('browserText').type = field === 'passwort' ? 'password' : 'text';
+  $('browserText').placeholder = field === 'passwort' ? 'Passwort' : field ? 'Hier schreiben' : 'Feld antippen';
+  if (field) $('browserText').focus();
+}
+function typeInBrowser() {
+  const field = $('browserText');
+  if (field.value) browserInput('text', { text: field.value });
+  field.value = '';
+}
+$('browserBar').onclick = openBrowser;
+$('browserForm').onsubmit = (e) => { e.preventDefault(); const text = $('browserUrl').value.trim(); if (text) { $('browserUrl').blur(); browserInput('open', { text }); } };
+$('browserBack').onclick = () => browserInput('back');
+$('browserViewBtn').onclick = () => browserInput('view', { view: browserTab()?.view === 'desktop' ? 'handy' : 'desktop' });
+$('browserRelease').onclick = () => browserInput('release');
+$('browserType').onclick = typeInBrowser;
+$('browserText').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); typeInBrowser(); browserInput('key', { key: 'Enter' }); } };
+$('browserSheet').addEventListener('click', (e) => {
+  const key = e.target.closest('[data-bkey]');
+  if (key) browserInput('key', { key: key.dataset.bkey });
+  const answer = e.target.closest('[data-bdialog]');
+  if (answer) browserInput('dialog', { text: answer.dataset.bdialog });
+});
+// Tippen = Klick, Ziehen = Scrollen. Umgerechnet auf die Größe der Seite.
+const touch = {};
+function browserPoint(e) {
+  const box = $('browserView').getBoundingClientRect();
+  const scale = (browserTab()?.width || 390) / box.width;
+  return { x: Math.round((e.clientX - box.left) * scale), y: Math.round((e.clientY - box.top) * scale), scale };
+}
+$('browserView').addEventListener('pointerdown', (e) => { e.preventDefault(); Object.assign(touch, { id: e.pointerId, startX: e.clientX, startY: e.clientY, lastY: e.clientY, sent: 0, moved: false }); $('browserView').setPointerCapture(e.pointerId); });
+$('browserView').addEventListener('pointermove', (e) => {
+  if (touch.id !== e.pointerId) return;
+  if (Math.hypot(e.clientX - touch.startX, e.clientY - touch.startY) > 8) touch.moved = true;
+  if (!touch.moved || Date.now() - touch.sent < 90) return;
+  const { x, y, scale } = browserPoint(e);
+  browserInput('scroll', { x, y, dy: Math.round((touch.lastY - e.clientY) * scale) });
+  Object.assign(touch, { lastY: e.clientY, sent: Date.now() });
+});
+$('browserView').addEventListener('pointerup', (e) => {
+  if (touch.id !== e.pointerId) return;
+  const { x, y, scale } = browserPoint(e);
+  if (!touch.moved) { browserInput('tap', { x, y }); native({ type: 'haptic', style: 'light' }); }
+  else if (touch.lastY !== e.clientY) browserInput('scroll', { x, y, dy: Math.round((touch.lastY - e.clientY) * scale) });
+  touch.id = null;
+});
+$('browserView').addEventListener('pointercancel', () => { touch.id = null; });
+$('browserView').addEventListener('wheel', (e) => { e.preventDefault(); const { x, y } = browserPoint(e); browserInput('scroll', { x, y, dy: Math.round(e.deltaY) }); }, { passive: false });
 
 // ---------- Anhänge
 $('attachBtn').onclick = () => $('filePicker').click();
@@ -1462,6 +1770,8 @@ $('composer').onsubmit = (e) => {
 function openSheet(id) { $(id).hidden = false; }
 function closeSheet(id) {
   $(id).hidden = true;
+  if (id === 'previewSheet') $('previewStage').replaceChildren(); // beendet Skripte und Ton
+  if (id === 'browserSheet') { $('browserText').value = ''; onBrowserField(''); watchBrowser(false); }
   if (id === 'actionSheet') { state.actionFor = null; document.querySelectorAll('.bubble.pressed').forEach((b) => b.classList.remove('pressed')); }
 }
 document.querySelectorAll('.sheet').forEach((sheet) => {
@@ -1523,18 +1833,53 @@ function credentialBlock(name, label, hint, url, multiline) {
     <div class="hint">${url ? `<a href="${url}" target="_blank" rel="noopener">Hier bekommst du ihn</a> · ` : ''}Wird nur auf deinem Server gespeichert und nie wieder vollständig angezeigt.${c.set && c.source === 'app' ? ` <a href="#" data-cred-del="${name}">Entfernen</a>` : ''}</div>`;
 }
 
+/** Fertige Stufen; alles andere ist eine eigene Mischung. */
+const RIGHTS = {
+  voll: { label: 'Volle Rechte: alles bis live (empfohlen)', set: { tasks: 'auto', memory: 'auto', github: 'auto', live: 'auto', services: 'auto' } },
+  mittel: { label: 'Selbstständig, aber vor „live“ fragen', set: { tasks: 'auto', memory: 'auto', github: 'auto', live: 'ask', services: 'ask' } },
+  wenig: { label: 'Vorsichtig: vor jeder Änderung fragen', set: { tasks: 'auto', memory: 'auto', github: 'ask', live: 'ask', services: 'ask' } },
+};
+function routinesCard() {
+  return `<div class="card"><h3>Routinen <small>was Trio von selbst beginnt</small></h3>
+    ${state.routines.map((r) => `<div class="frow"><span>${esc(r.text)}<br><small>${esc(r.when)} · ${esc(r.chatName)} · nächstes Mal ${new Date(r.nextAt).toLocaleString('de-DE', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</small></span><button class="x" type="button" data-routine-del="${r.id}" aria-label="Routine beenden">×</button></div>`).join('') || '<div class="hint">Noch keine. Sag einer KI zum Beispiel: „Prüf jeden Morgen um 8, ob die App läuft“ oder „Beobachte die Tests und reparier sie, wenn sie rot werden“.</div>'}
+    <label class="lbl">Routinen beginnen nur, solange heute weniger verbraucht ist als ($)</label><input class="field" type="number" min="0" max="200" step="1" data-key="dayBudget" data-number value="${state.settings.dayBudget}">
+  </div>`;
+}
+
 function approvalsCard() {
   const a = state.settings?.approvals;
   if (!a) return '';
   const sel = (key, options) => `<select class="field" data-approval="${key}">${options.map(([v, l]) => `<option value="${v}" ${a[key] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
   const autoAsk = [['auto', 'Automatisch erlauben'], ['ask', 'Jedes Mal fragen']];
-  return `<div class="card"><h3>Freigaben <small>wann Trio dich fragt</small></h3>
+  const level = Object.keys(RIGHTS).find((k) => Object.entries(RIGHTS[k].set).every(([key, value]) => a[key] === value));
+  return `<div class="card"><h3>Rechte der KIs</h3>
+    <select class="field" id="rightsLevel" aria-label="Rechte der KIs">${Object.entries(RIGHTS).map(([k, r]) => `<option value="${k}" ${k === level ? 'selected' : ''}>${r.label}</option>`).join('')}${level ? '' : '<option selected disabled>Eigene Mischung (siehe unten)</option>'}</select>
+    <details class="agent-more" data-agent-more="freigaben"${state.openAgents?.has('freigaben') ? ' open' : ''}><summary>Einzeln einstellen</summary>
     <label class="lbl">Vor KI-Antworten</label>${sel('providerRequests', [['never', 'Nie fragen (empfohlen)'], ['turn', 'Einmal pro Antwort fragen'], ['always', 'Vor jeder Anfrage fragen (auch Werkzeug-Runden, Dateien)']])}
     <label class="lbl">Aufgaben anlegen und ändern</label>${sel('tasks', autoAsk)}
     <label class="lbl">Gedächtnis speichern</label>${sel('memory', autoAsk)}
-    <label class="lbl">GitHub-Änderungen (Pull Requests)</label>${sel('github', [['ask', 'Jedes Mal fragen'], ['auto', 'Automatisch erlauben']])}
+    <label class="lbl">Projekte und Pull Requests auf GitHub</label>${sel('github', autoAsk)}
+    <label class="lbl">Live stellen (in den Haupt-Branch)</label>${sel('live', [['auto', 'Automatisch, wenn die Tests grün sind'], ['ask', 'Jedes Mal fragen']])}
+    <label class="lbl">Änderungen bei Cloudflare, GitLab und anderen Diensten</label>${sel('services', [['auto', 'Automatisch erlauben'], ['ask', 'Einmal pro Auftrag fragen']])}
+    <label class="lbl">Angaben auf Webseiten absenden</label>${sel('browser', [['ask', 'Einmal je Website und Auftrag fragen'], ['auto', 'Automatisch erlauben']])}
     <label class="lbl">Kostenpflichtige Extras</label>${sel('paid', [['ask', 'Jedes Mal fragen'], ['auto', 'Automatisch erlauben']])}
-    <div class="hint">Gefragt wird mit einer Karte über dem Eingabefeld („Erlauben“ / „Ablehnen“). Ohne Antwort gilt nach 10 Minuten: abgelehnt. Auf den Hauptbranch schreiben die KIs nie.</div>
+    </details>
+    <div class="hint">Gefragt wird mit einer Karte über dem Eingabefeld, sie wartet eine Stunde. Eine Karte kommt immer bei: neuen Zugängen, Kaufen, Löschen und Kündigen, Live-Stellen ohne Tests, Änderungen an Abläufen (.github) oder an AGENTS.md. Hat eine KI fremde Webseiten gelesen, fragt sie vor der ersten Änderung bei einem Dienst einmal nach.</div>
+  </div>`;
+}
+
+function connectionsCard() {
+  const free = state.services.filter((x) => !state.connections.some((c) => c.id === x.id) && !state.connects.some((c) => c.service === x.id));
+  const own = state.credentials?.github?.set;
+  return `<div class="card"><h3>Verbindungen <small>${state.connections.length || own ? '' : 'nicht nötig, aber möglich'}</small></h3>
+    ${state.connections.map((c) => `<div class="frow"><span>${esc(c.label)}<br><small>${esc(c.account || c.host)}, seit ${new Date(c.since).toLocaleDateString('de-DE')}</small></span><button class="secondary" type="button" data-disconnect="${esc(c.id)}">Trennen</button></div>`).join('')}
+    ${state.connects.map(connectCard).join('')}
+    ${free.length ? `<label class="lbl">Dienst verbinden</label><div class="inline"><select class="field" id="connectService">${free.map((x) => `<option value="${x.id}">${esc(x.label)}: ${esc(x.can)}</option>`).join('')}</select><button class="secondary" type="button" id="connectAdd">Verbinden</button></div>` : ''}
+    <div class="hint">Braucht eine KI einen Zugang, fragt sie im Chat mit einer Karte. Du tippst auf „Annehmen“ und bestätigst beim Dienst. Die KIs sehen den Schlüssel nie. Im Code ändern sie nur das Repository des Projekts, zu dem der Chat gehört.</div>
+    <details class="agent-more"${own ? ' open' : ''}><summary>GitHub mit eigenem Token statt Verbindung</summary>
+      ${credentialBlock('github', 'Zugangs-Token', 'github_pat_…', 'https://github.com/settings/personal-access-tokens/new', false)}
+      <div class="hint">Nur nötig, wenn das Verbinden nicht klappt. „Fine-grained token“ mit Schreibrecht für <b>Contents</b> und <b>Pull requests</b> und Leserecht für <b>Actions</b>.</div>
+    </details>
   </div>`;
 }
 
@@ -1591,12 +1936,14 @@ function grokBlock(a) {
 }
 function onChatGPTLogin(m) {
   state.login.chatgpt = m;
+  state.connecting = false;
   if (m.step === 'open' && (window.TRIO_NATIVE?.features || []).includes('oauth')) native({ type: 'oauth', url: m.url, port: 1455, path: '/auth/callback' });
   if (m.step === 'done') { state.login.chatgpt = {}; banner(`ChatGPT-Abo verbunden${m.email ? ` (${m.email})` : ''}`); setTimeout(() => banner(''), 3000); }
   renderSettings();
 }
 window.addEventListener('trio:oauth', (e) => {
   const d = e.detail || {};
+  if (state.connecting && !d.url) { state.connecting = false; return; } // Anmeldefenster eines Dienstes geschlossen
   if (d.url) { state.login.chatgpt = { step: 'finishing' }; send({ type: 'chatgpt_login_finish', url: d.url }); }
   else state.login.chatgpt = { step: 'error', error: d.error || 'Anmeldung abgebrochen.' };
   renderSettings();
@@ -1744,22 +2091,23 @@ function renderSettings() {
     </div>
     ${projectsCard()}
     ${memoryCard()}
-    <div class="card"><h3>GitHub <small>${state.credentials?.github?.set ? 'verbunden' : 'nicht nötig, aber möglich'}</small></h3>
-      <div class="hint">Verbinden reicht: Die KIs können dann auf Wunsch deine Repositorys auflisten und lesen. Ändern können sie nur das Repository des Projekts, zu dem der Chat gehört.</div>
-      ${credentialBlock('github', 'Zugangs-Token', 'github_pat_…', 'https://github.com/settings/personal-access-tokens/new', false)}
-      <div class="hint">Am besten ein „Fine-grained token“ nur für die Repositorys, die die KIs sehen sollen, mit Lese- und Schreibrecht für <b>Contents</b> und <b>Pull requests</b> sowie Leserecht für <b>Actions</b> (damit die KIs Testergebnisse sehen). Neue Repositorys anlegen geht nur mit einem Token für alle Repositorys und dem Schreibrecht <b>Administration</b>. Änderungen kommen als Pull Request nach <b>dev</b>, wenn es den Branch gibt, sonst zum Haupt-Branch. Die Regeln aus <b>AGENTS.md</b> lesen alle KIs mit.</div>
-    </div>
+    ${connectionsCard()}
     `)}
     ${panel('ablauf', `
     <div class="card"><h3>Ablauf</h3>
       <label class="lbl">Wer leitet und antwortet, wenn du niemanden mit @ ansprichst?</label>
       <select class="field" data-key="responders"><option value="alle" ${s.responders === 'alle' ? 'selected' : ''}>Alle, dann ein Fazit</option>${state.order.filter(visibleAgent).map((id) => `<option value="${id}" ${s.responders === id ? 'selected' : ''}>${esc(state.agents[id].name)}</option>`).join('')}</select>
+      <div class="switch" style="margin-top:14px"><span>Selbstständig arbeiten<br><small class="hint">Aufträge laufen bis zum Ende durch: umsetzen, prüfen, Tests abwarten, zusammenführen.</small></span><input type="checkbox" data-key="autonomy" ${s.autonomy ? 'checked' : ''} aria-label="Selbstständig arbeiten"></div>
+      ${s.autonomy ? `<div class="inline"><span style="flex:1"><label class="lbl">Höchstens Antworten pro Auftrag</label><input class="field" type="number" min="5" max="200" data-key="jobTurns" data-number value="${s.jobTurns}"></span><span style="flex:1"><label class="lbl">Höchstens $ pro Auftrag</label><input class="field" type="number" min="0.5" max="100" step="0.5" data-key="jobBudget" data-number value="${s.jobBudget}"></span></div>
+      <div class="hint">Danach hält der Auftrag an und wartet auf dich. Der Dollar-Betrag greift nur bei KIs über Venice, bei den anderen kennt Trio die Preise nicht.</div>` : ''}
+      ${state.browserReady ? `<div class="switch" style="margin-top:14px"><span>Gemeinsames Browserfenster<br><small class="hint">Die KIs suchen, lesen und bedienen Webseiten. Du siehst zu und kannst übernehmen. Cloudflare rechnet nach Zeit ab: kostenlos 10 Minuten am Tag, im Bezahltarif 10 Stunden im Monat.</small></span><input type="checkbox" data-key="browser" ${s.browser ? 'checked' : ''} aria-label="Gemeinsames Browserfenster"></div>` : ''}
       <div class="switch" style="margin-top:14px"><span>Zweite KI prüft Code<br><small class="hint">Bei jedem neuen Pull Request, einmal. Kostet zwei Antworten mehr.</small></span><input type="checkbox" data-key="codeReview" ${s.codeReview ? 'checked' : ''} aria-label="Zweite KI prüft Code"></div>
-      <label class="lbl">Höchstens so viele KI-Antworten am Stück</label><input class="field" type="number" min="1" max="20" data-key="maxTurns" data-number value="${s.maxTurns}">
+      <label class="lbl">Höchstens so viele KI-Antworten am Stück (ohne Auftrag)</label><input class="field" type="number" min="1" max="20" data-key="maxTurns" data-number value="${s.maxTurns}">
       <label class="lbl">Höchstlänge einer Antwort (Tokens)</label><input class="field" type="number" min="8000" max="64000" step="1000" data-key="maxTokens" data-number value="${s.maxTokens}">
       <div class="hint">Nur die Leitung verteilt Arbeit an andere. Ist sie ausgeschaltet, übernimmt das nächste aktive Mitglied. Das Nachdenken zählt zur Antwortlänge, deshalb sind mindestens 8.000 Tokens nötig; wer Code ändern darf, bekommt mindestens 32.000. Bezahlt wird nur, was wirklich geschrieben wird. Die Grenze bei den Antworten schützt vor endlosen Diskussionen. Während die KIs schreiben, wird der Senden-Knopf zum Stopp-Knopf.</div>
     </div>
     ${approvalsCard()}
+    ${s.autonomy ? routinesCard() : ''}
     `)}
     ${panel('mehr', `
     ${filesCard()}
@@ -1796,6 +2144,8 @@ $('settingsBody').addEventListener('change', (e) => {
   } else if (el.dataset.key) {
     const value = el.type === 'checkbox' ? el.checked : el.dataset.number !== undefined ? Number(el.value) : el.value;
     send({ type: 'settings', settings: { [el.dataset.key]: value } });
+  } else if (el.id === 'rightsLevel') {
+    if (RIGHTS[el.value]) send({ type: 'settings', settings: { approvals: RIGHTS[el.value].set } });
   } else if (el.dataset.approval) {
     send({ type: 'settings', settings: { approvals: { [el.dataset.approval]: el.value } } });
   } else if (el.dataset.agent) {
@@ -1804,6 +2154,12 @@ $('settingsBody').addEventListener('change', (e) => {
   }
 });
 $('settingsBody').addEventListener('click', (e) => {
+  if (onConnectClick(e)) return;
+  if (e.target.id === 'connectAdd') { send({ type: 'connect_start', service: $('connectService').value }); return; }
+  const routine = e.target.closest('[data-routine-del]');
+  if (routine) { if (confirm('Routine beenden?')) send({ type: 'routine_delete', id: Number(routine.dataset.routineDel) }); return; }
+  const cut = e.target.closest('[data-disconnect]');
+  if (cut) { if (confirm('Verbindung trennen? Die KIs haben dann keinen Zugang mehr.')) send({ type: 'connection_remove', id: cut.dataset.disconnect }); return; }
   const saveBtn = e.target.closest('[data-cred-save]');
   if (saveBtn) {
     const name = saveBtn.dataset.credSave;

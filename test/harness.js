@@ -261,3 +261,38 @@ export function anthropicFileStream({ text, fileId, containerId = 'cont_1' }) {
     ev('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } }),
   ]);
 }
+
+const caps = { supportsVision: true, supportsFunctionCalling: true, supportsReasoningEffort: true, reasoningEffortOptions: ['low', 'medium', 'high'] };
+export const veniceCatalog = { data: [{ id: 'm1', model_spec: { name: 'M1', maxCompletionTokens: 9000, pricing: { input: { usd: 3 }, output: { usd: 15 }, cache_input: { usd: 0.3 } }, capabilities: caps } }] };
+
+/** Raum, in dem alle drei über Venice laufen. reply(name, body) liefert die Antwort. */
+export async function team(reply, { settings = {}, github, others, env } = {}) {
+  const seen = [];
+  const fetchImpl = mockFetch({
+    github,
+    ...others,
+    'api.venice.ai': (r) => {
+      if (r.url.endsWith('/models')) return Response.json(veniceCatalog);
+      const name = r.body.messages[0].content.match(/Du bist (\S+) in/)[1];
+      seen.push({ name, body: r.body, prompt: String(r.body.messages[1].content) });
+      return reply(name, r.body, seen.filter((s) => s.name === name).length);
+    },
+  });
+  const t = makeRoom({ fetchImpl, env });
+  const ws = t.connect();
+  await t.say(ws, { type: 'setup', password: 'sterne-und-mond' });
+  const viaVenice = { authType: 'venice', model: 'm1' };
+  await t.say(ws, { type: 'credential_set', name: 'venice', value: 'vk' });
+  if (github) {
+    await t.say(ws, { type: 'credential_set', name: 'github', value: 'gk' });
+    await t.say(ws, { type: 'chat_update', chatId: 1, project: { name: 'Trio', repo: 'Cordura1945/TrioMessenger' } });
+  }
+  await t.say(ws, { type: 'settings', settings: { ...settings, agents: { claude: viaVenice, chatgpt: viaVenice, grok: viaVenice, ...settings.agents } } });
+  const ask = async (text, extra = {}) => {
+    await t.say(ws, { type: 'send', text, ...extra });
+    await t.idle();
+  };
+  const chat = () => ws.of('message').map((m) => m.message).filter((m) => m.kind === 'chat');
+  const events = () => ws.of('message').map((m) => m.message).filter((m) => m.kind !== 'chat').map((m) => m.text);
+  return { ...t, ws, ask, chat, events, seen, fetchImpl };
+}

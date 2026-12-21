@@ -1,5 +1,6 @@
 // Einstieg des Workers: liefert die App aus und leitet den Chat an den Chatraum weiter.
 import { fontWoff, ICON_SIZES, iconPng } from './icon.js';
+import { previewPage } from './preview.js';
 import { UI_HTML } from './ui.generated.js';
 
 export { Room } from './room.js';
@@ -56,7 +57,11 @@ export default {
 
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Nicht erlaubt', { status: 405 });
 
-    if (url.pathname.startsWith('/files/')) return env.ROOM.get(env.ROOM.idFromName('main')).fetch(request);
+    // Anmeldung bei verbundenen Diensten (src/connections.js). Geschützt durch die zufällige Anfrage-Nummer.
+    if (url.pathname.startsWith('/connect/')) return env.ROOM.get(env.ROOM.idFromName('main')).fetch(request);
+
+    if (/^\/vorschau\/[^/]+\/$/.test(url.pathname)) return previewPage();
+    if (url.pathname.startsWith('/files/') || url.pathname.startsWith('/vorschau/')) return env.ROOM.get(env.ROOM.idFromName('main')).fetch(request);
 
     switch (url.pathname) {
       case '/':

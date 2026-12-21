@@ -48,7 +48,7 @@ describe('Freigaben im Chat', () => {
     expect(t.ws.of('approval_done').at(-1).allow).toBe(false);
     expect(t.ws.of('tasks').at(-1).tasks).toHaveLength(1);
     const lastCall = t.fetchImpl.calls.at(-1).body.messages.at(-1).content[0];
-    expect(lastCall).toMatchObject({ type: 'tool_result', tool_use_id: 'tu1', content: 'Keine Freigabe.' });
+    expect(lastCall).toMatchObject({ type: 'tool_result', tool_use_id: 'tu1', content: expect.stringContaining('Keine Freigabe') });
   });
 
   test('„Einmal pro Antwort“: nur die erste Anfrage einer Antwort wird abgefragt', async () => {
@@ -75,9 +75,21 @@ describe('Freigaben im Chat', () => {
     expect(t.room.approvals.size).toBe(0);
   });
 
-  test('Regeln: Kosten fragen immer zuerst, GitHub standardmäßig fragen', () => {
+  test('Regeln: Kosten, Löschen und Absenden fragen, Entwickeln und Live-Stellen nicht', () => {
     expect(approvalCategory({ name: 'task_create', paid: false }, DEFAULT_APPROVALS)).toBe('auto');
-    expect(approvalCategory({ name: 'repo_propose_change', paid: false }, DEFAULT_APPROVALS)).toBe('ask');
+    expect(approvalCategory({ name: 'repo_propose_change', paid: false }, DEFAULT_APPROVALS)).toBe('auto');
+    expect(approvalCategory({ name: 'repo_propose_change' }, DEFAULT_APPROVALS, { ask: true })).toBe('ask');
+    expect(approvalCategory({ name: 'repo_merge' }, DEFAULT_APPROVALS, { live: false })).toBe('auto');
+    expect(approvalCategory({ name: 'repo_merge' }, DEFAULT_APPROVALS, { live: true })).toBe('auto');
+    expect(approvalCategory({ name: 'repo_merge' }, { ...DEFAULT_APPROVALS, live: 'ask' }, { live: true })).toBe('ask');
+    expect(approvalCategory({ name: 'service_call' }, DEFAULT_APPROVALS, {})).toBe('auto');
+    expect(approvalCategory({ name: 'service_call' }, DEFAULT_APPROVALS, { foreign: true })).toBe('ask');
+    expect(approvalCategory({ name: 'service_call' }, DEFAULT_APPROVALS, { foreign: true, granted: true })).toBe('auto');
+    expect(approvalCategory({ name: 'browser_act' }, DEFAULT_APPROVALS, { read: true })).toBe('auto');
+    expect(approvalCategory({ name: 'browser_act' }, DEFAULT_APPROVALS, {})).toBe('ask');
+    expect(approvalCategory({ name: 'service_call' }, DEFAULT_APPROVALS, { read: true })).toBe('auto');
+    expect(approvalCategory({ name: 'service_call' }, { ...DEFAULT_APPROVALS, services: 'auto' }, { ask: true })).toBe('ask');
+    expect(approvalCategory({ name: 'irgendwas' }, DEFAULT_APPROVALS)).toBe('ask');
     expect(approvalCategory({ name: 'task_create', paid: true }, DEFAULT_APPROVALS)).toBe('ask');
     expect(approvalCategory({ name: 'irgendwas', paid: false }, { ...DEFAULT_APPROVALS, tasks: 'auto' })).toBe('ask');
   });

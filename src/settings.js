@@ -8,10 +8,14 @@ export const LIMITS = { role: 4_000, style: 2_000, message: 32_000 };
 /**
  * Freigabe-Politik (Einstellungen → Freigaben):
  *   providerRequests: 'never' | 'turn' | 'always'  – vor KI-Anfragen fragen?
- *   tasks / memory / github / paid: 'auto' | 'ask'  – Werkzeuge der KIs
+ *   tasks / memory / github / live / services / browser / paid: 'auto' | 'ask'  – Werkzeuge der KIs
+ *     github    Projekte, Pull Requests, Zusammenführen in den Arbeitsstand
+ *     live      Zusammenführen in den Standard-Branch
+ *     services  Änderungen bei verbundenen Diensten, 'ask' = einmal pro Auftrag (Löschen fragt immer)
+ *     browser   Angaben auf Webseiten absenden, 'ask' = einmal je Website und Auftrag (Kaufen und Löschen fragt immer)
  */
-export const DEFAULT_APPROVALS = { providerRequests: 'never', tasks: 'auto', memory: 'auto', github: 'ask', paid: 'ask' };
-const APPROVAL_CHOICES = { providerRequests: ['never', 'turn', 'always'], tasks: ['auto', 'ask'], memory: ['auto', 'ask'], github: ['auto', 'ask'], paid: ['auto', 'ask'] };
+export const DEFAULT_APPROVALS = { providerRequests: 'never', tasks: 'auto', memory: 'auto', github: 'auto', live: 'auto', services: 'auto', browser: 'ask', paid: 'ask' };
+const APPROVAL_CHOICES = Object.fromEntries(Object.keys(DEFAULT_APPROVALS).map((key) => [key, key === 'providerRequests' ? ['never', 'turn', 'always'] : ['auto', 'ask']]));
 
 /** Denkstufe: wie gründlich eine KI vor der Antwort nachdenkt. 'auto' = Standard des Modells. */
 export const EFFORTS = ['low', 'auto', 'high', 'xhigh'];
@@ -24,6 +28,14 @@ export const DEFAULT_SETTINGS = {
   style: DEFAULT_STYLE,
   responders: 'claude',
   codeReview: true,
+  /** Aufträge laufen von Anfang bis Ende durch (siehe jobs.js), begrenzt durch jobTurns und jobBudget (Dollar). */
+  autonomy: true,
+  jobTurns: 80,
+  jobBudget: 5,
+  /** Routinen beginnen nur, solange heute weniger als so viele Dollar verbraucht sind. */
+  dayBudget: 5,
+  /** Gemeinsames Browserfenster (nur mit der Bindung BROWSER). */
+  browser: true,
   maxTurns: 8,
   maxTokens: 16_000,
   approvals: DEFAULT_APPROVALS,
@@ -56,6 +68,11 @@ export function applyPatch(current, patch, authTypes) {
   if (typeof patch.style === 'string') next.style = text('style', 'Die Beschreibung, wie die KIs schreiben sollen,', patch.style.trim());
   if (patch.responders === 'alle' || AGENTS[patch.responders]) next.responders = patch.responders;
   if (typeof patch.codeReview === 'boolean') next.codeReview = patch.codeReview;
+  if (typeof patch.autonomy === 'boolean') next.autonomy = patch.autonomy;
+  if (typeof patch.browser === 'boolean') next.browser = patch.browser;
+  if (Number.isFinite(patch.dayBudget)) next.dayBudget = Math.max(0, Math.min(200, patch.dayBudget));
+  if (Number.isFinite(patch.jobTurns)) next.jobTurns = Math.max(5, Math.min(200, Math.round(patch.jobTurns)));
+  if (Number.isFinite(patch.jobBudget)) next.jobBudget = Math.max(0.5, Math.min(100, patch.jobBudget));
   if (Number.isFinite(patch.maxTurns)) next.maxTurns = Math.max(1, Math.min(20, Math.round(patch.maxTurns)));
   if (Number.isFinite(patch.maxTokens)) next.maxTokens = Math.max(MIN_TOKENS, Math.min(64_000, Math.round(patch.maxTokens)));
   if (patch.approvals && typeof patch.approvals === 'object') {
@@ -107,6 +124,15 @@ export const MIGRATIONS = {
   },
   /** Projekt und Repo gehören jetzt zum Chat statt zu allen Chats (den Rest macht room.js). */
   projekte() {},
+  /** Die KIs arbeiten jetzt selbstständig: Pull Requests brauchen keine Karte mehr, das Live-Stellen schon. */
+  selbststaendig(saved) {
+    if (saved.approvals?.github === 'ask') saved.approvals.github = 'auto';
+  },
+  /** Mehr Rechte: Live-Stellen mit grünen Tests und Änderungen bei Diensten ohne Karte. */
+  volleRechte(saved) {
+    for (const key of ['live', 'services']) if (saved.approvals?.[key] === 'ask') saved.approvals[key] = 'auto';
+    if (saved.jobTurns === 40) saved.jobTurns = DEFAULT_SETTINGS.jobTurns;
+  },
 };
 
 export function tooLong(what, text, limit, tip = '') {

@@ -29,6 +29,8 @@ const labels = {
   paid: 'Kostenpflichtiger Aufruf',
 };
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+/** Schreibende Werkzeuge, die ein festes Repository brauchen (policy.githubRepo). */
+const repoWrites = ['repo_propose_change', 'repo_merge', 'repo_release'];
 const fail = (message) => {
   throw new Error(message);
 };
@@ -89,6 +91,16 @@ function describe(name, args) {
       return 'Aufgabe #' + args.id + ' ändern';
     case 'repo_propose_change':
       return 'Pull Request „' + args.title + '“ · ' + args.branch + ' · ' + args.files.map((f) => f.path).join(', ');
+    case 'repo_release':
+      return 'Pull Request zum Veröffentlichen öffnen: ' + args.title;
+    case 'job_start':
+      return 'Auftrag beginnen: ' + args.goal;
+    case 'file_create':
+      return 'Datei schicken: ' + args.name;
+    case 'routine_set':
+      return 'Routine anlegen: ' + (args.text || 'Tests beobachten');
+    case 'connect_request':
+      return 'Zugang anfragen: ' + args.service;
     case 'project_set':
       return 'Projekt „' + args.name + '“ · ' + (args.repo ? 'Repository ' + args.repo : args.new_repo ? 'neues privates Repository ' + args.new_repo : 'ohne Repository');
     case 'memory_add':
@@ -128,12 +140,13 @@ export function createToolHub({ tools, policy = {}, ttlMs = 120000, maxPending =
   const registry = new Map();
   const pending = new Map();
   for (const t of tools) {
-    const { name, description, schema, run, costEstimate } = t;
+    const { name, description, schema, run, prepare, costEstimate } = t;
     if (
       !/^[a-zA-Z0-9_-]{1,64}$/.test(name) ||
       typeof name !== 'string' ||
       registry.has(name) ||
       typeof run !== 'function' ||
+      (prepare !== undefined && typeof prepare !== 'function') ||
       schema?.type !== 'object' ||
       (costEstimate !== undefined && typeof costEstimate !== 'function')
     )
@@ -147,6 +160,7 @@ export function createToolHub({ tools, policy = {}, ttlMs = 120000, maxPending =
       description,
       schema: structuredClone(schema),
       run,
+      prepare,
       permission,
       costEstimate,
       paid: permission === 'paid' || t.permission === 'paid' || !!costEstimate,
@@ -155,7 +169,7 @@ export function createToolHub({ tools, policy = {}, ttlMs = 120000, maxPending =
 
   function visible(agent, tool) {
     if (!tool || !AGENT_ORDER.includes(agent)) return false;
-    if (tool.name === 'repo_propose_change' && !policy.githubRepo) return false;
+    if (repoWrites.includes(tool.name) && !policy.githubRepo) return false;
     if (policy.agents !== undefined) {
       if (!policy.agents || !Object.hasOwn(policy.agents, agent)) return false;
       const allowed = policy.agents[agent];
@@ -239,6 +253,15 @@ export function createToolHub({ tools, policy = {}, ttlMs = 120000, maxPending =
     return { approval: structuredClone(card) };
   }
 
+  /**
+   * Optionaler Schritt vor der Karte (Feld prepare eines Werkzeugs): prüft Voraussetzungen und beschreibt
+   * die Folgen → { ask?, read?, text?, details?, … }. Wirft er, wird gar nicht erst gefragt.
+   */
+  async function prepare(agent, call, ctx) {
+    const v = inspect(agent, call);
+    return (!v.deny && (await v.tool.prepare?.(v.args, ctx))) || {};
+  }
+
   // First explicit decision wins. Cancelling a turn also invalidates unused grants.
   function decide(id, allow) {
     prune();
@@ -263,10 +286,10 @@ export function createToolHub({ tools, policy = {}, ttlMs = 120000, maxPending =
       if (!grant?.granted || grant.fingerprint !== v.fingerprint) fail('Keine passende Freigabe.');
       // Consume before the first await, including on failure or cancellation.
       pending.delete(v.key);
-      if (v.tool.name === 'repo_propose_change' && ctx.github?.repo !== v.target) fail('Repository geändert.');
+      if (repoWrites.includes(v.tool.name) && ctx.github?.repo !== v.target) fail('Repository geändert.');
     }
     ctx.signal?.throwIfAborted();
     return String(await v.tool.run(v.args, ctx));
   }
-  return { list, check, run, decide, cancel };
+  return { list, prepare, check, run, decide, cancel };
 }

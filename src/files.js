@@ -35,9 +35,13 @@ export function cleanFilename(name) {
   return clean || 'datei';
 }
 
-function cleanMime(mime) {
+const MIME_BY_ENDING = { html: 'text/html', htm: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', json: 'application/json', svg: 'image/svg+xml', md: 'text/markdown', txt: 'text/plain', csv: 'text/csv', xml: 'application/xml' };
+
+/** Dateityp; ist er unbekannt, entscheidet die Endung. */
+export function cleanMime(mime, name = '') {
   const m = String(mime || '').trim().toLowerCase();
-  return /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(m) ? m.slice(0, 120) : 'application/octet-stream';
+  const known = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(m) && m !== 'application/octet-stream';
+  return known ? m.slice(0, 120) : MIME_BY_ENDING[name.split('.').pop().toLowerCase()] || 'application/octet-stream';
 }
 
 export class FileError extends Error {
@@ -86,12 +90,12 @@ export class FileStore {
     const parts = Math.max(1, Math.ceil(size / PART_BYTES));
     const upload = { parts, done: [] };
     if (storage === 'r2') {
-      const mpu = await this.bucket.createMultipartUpload(this.#key(id), { httpMetadata: { contentType: cleanMime(mime) } });
+      const mpu = await this.bucket.createMultipartUpload(this.#key(id), { httpMetadata: { contentType: cleanMime(mime, name) } });
       upload.uploadId = mpu.uploadId;
     }
     this.sql.exec(
       'INSERT INTO files (id, name, mime, size, created, created_by, storage, status, upload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      id, cleanFilename(name), cleanMime(mime), size, Date.now(), createdBy, storage, 'uploading', JSON.stringify(upload),
+      id, cleanFilename(name), cleanMime(mime, name), size, Date.now(), createdBy, storage, 'uploading', JSON.stringify(upload),
     );
     return { id, partBytes: PART_BYTES, parts };
   }

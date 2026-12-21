@@ -1,11 +1,11 @@
-// Aus einem freien Chat ein Projekt machen. Trio fragt dabei immer mit einer Karte nach.
+// Aus einem freien Chat ein Projekt machen (Freigabe siehe Einstellungen → Ablauf).
 export function projectTools() {
   return [
     {
       name: 'project_set',
       permission: 'write',
       description:
-        'Macht aus diesem Chat ein Projekt oder ändert das Projekt dieses Chats. Nur benutzen, wenn die Projektleitung das will. Ohne repo und new_repo entsteht ein Projekt ohne Repository. Sie bestätigt mit einer Karte.',
+        'Macht aus diesem Chat ein Projekt oder ändert das Projekt dieses Chats. Nur benutzen, wenn die Projektleitung das will. Ohne repo und new_repo entsteht ein Projekt ohne Repository.',
       schema: {
         type: 'object',
         properties: {

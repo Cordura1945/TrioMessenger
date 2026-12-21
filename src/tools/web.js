@@ -24,6 +24,7 @@ export function webTools() {
         const page = (ctx.pages ||= new Map()).get(url) || (await fetchPage(url, ctx.fetchImpl || fetch, ctx.signal));
         ctx.pages.set(url, page);
         for (const link of page.links) ctx.knownUrls.add(link);
+        ctx.sawForeign?.();
         ctx.step(`liest ${new URL(url).hostname}`);
         const parts = Math.max(1, Math.ceil(page.text.length / PART_CHARS));
         const part = Math.min(parts, Math.max(1, args.part || 1));
