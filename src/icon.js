@@ -14,3 +14,9 @@ export function iconPng(size = 180) {
 }
 
 export const ICON_SIZES = [180, 192, 512];
+
+/** Schrift der Oberfläche (Bitter, auf Deutsch zugeschnitten, SIL Open Font License). */
+export function fontWoff() {
+  if (!cache.has('font')) cache.set('font', ASSETS['bitter.woff'] ? Uint8Array.from(atob(ASSETS['bitter.woff']), (c) => c.charCodeAt(0)) : null);
+  return cache.get('font');
+}

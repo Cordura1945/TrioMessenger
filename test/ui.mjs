@@ -1,6 +1,6 @@
 // Klickt die Oberfläche auf Handygröße durch und macht Screenshots (dunkel und hell).
 // Aufruf: node test/ui.mjs <url> <ausgabe-ordner>
-import { chromium } from 'playwright';
+import { chromium } from '/opt/npm-tools/node_modules/playwright/index.mjs';
 
 const [, , url = 'http://localhost:8787/', out = '/tmp'] = process.argv;
 const browser = await chromium.launch();

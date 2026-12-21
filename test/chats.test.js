@@ -15,7 +15,7 @@ describe('Mehrere Chats', () => {
   test('Start: ein Chat „Trio“ mit allen Mitgliedern', async () => {
     const t = await room({});
     const init = t.ws.of('init')[0];
-    expect(init.chats).toEqual([{ id: 1, name: 'Trio', members: ['chatgpt', 'grok', 'venice', 'venice2', 'venice3', 'venice4', 'claude'], created: expect.any(Number) }]);
+    expect(init.chats).toEqual([{ id: 1, name: 'Trio', members: ['chatgpt', 'grok', 'venice', 'venice2', 'venice3', 'venice4', 'claude'], created: expect.any(Number), icon: '🦉' }]);
     expect(init.chatId).toBe(1);
   });
 
@@ -83,5 +83,35 @@ describe('Mehrere Chats', () => {
     release();
     await t.idle();
     expect(chatMessages(t.ws, 1).find((m) => m.author === 'claude').text).toBe('Fertig in Chat 1.');
+  });
+});
+
+describe('Reaktionen und Chat-Symbole', () => {
+  test('Stern-Reaktion umschalten, KIs sehen sie im Verlauf', async () => {
+    const t = await room({ anthropic: [() => anthropicStream({ text: 'Idee A' }), ({ body }) => {
+      expect(JSON.stringify(body.messages)).toContain('Idee A (Projektleitung reagiert: ⭐)');
+      return anthropicStream({ text: 'Danke!' });
+    }] });
+    await t.say(t.ws, { type: 'send', chatId: 1, text: '@Claude Idee?' });
+    await t.idle();
+    const idea = chatMessages(t.ws, 1).find((m) => m.author === 'claude');
+    await t.say(t.ws, { type: 'react', messageId: idea.id, emoji: '⭐' });
+    expect(t.ws.of('reaction').at(-1)).toMatchObject({ id: idea.id, chatId: 1, reactions: ['⭐'] });
+    await t.say(t.ws, { type: 'send', chatId: 1, text: '@Claude weiter' });
+    await t.idle();
+    await t.say(t.ws, { type: 'react', messageId: idea.id, emoji: '⭐' });
+    expect(t.ws.of('reaction').at(-1).reactions).toEqual([]);
+    await t.say(t.ws, { type: 'react', messageId: idea.id, emoji: '<script>' });
+    expect(t.ws.of('reaction')).toHaveLength(2);
+  });
+
+  test('Chat-Symbol: Trio hat die Eule, neue Chats ein eigenes Emoji', async () => {
+    const t = await room({});
+    expect(t.ws.of('init')[0].chats[0].icon).toBe('🦉');
+    await t.say(t.ws, { type: 'chat_create', name: 'Design', icon: '🎨', members: ['chatgpt'] });
+    const id = t.ws.of('chat_created')[0].chatId;
+    expect(t.ws.of('chats').at(-1).chats.find((c) => c.id === id).icon).toBe('🎨');
+    await t.say(t.ws, { type: 'chat_update', chatId: id, icon: '👩‍🚀 extra' });
+    expect(t.ws.of('chats').at(-1).chats.find((c) => c.id === id).icon).toBe('👩‍🚀');
   });
 });

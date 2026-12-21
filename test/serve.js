@@ -1,6 +1,6 @@
 // Lokaler Testserver: echte Oberfläche + echter Chatraum, nur die KI-Antworten sind simuliert.
 // Aufruf: bun test/serve.js [port]
-import { iconPng } from '../src/icon.js';
+import { iconPng, fontWoff } from '../src/icon.js';
 import { UI_HTML } from '../src/ui.generated.js';
 import { anthropicStream, makeRoom, mockFetch, openaiStream, responsesStream } from './harness.js';
 
@@ -36,6 +36,7 @@ Bun.serve({
     if (url.pathname === '/ws') return server.upgrade(req) ? undefined : new Response('kein WS', { status: 400 });
     if (url.pathname.startsWith('/api/files') || url.pathname.startsWith('/files/')) return room.fetch(req);
     if (url.pathname === '/') return new Response(UI_HTML, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+    if (url.pathname === '/font/bitter.woff') return new Response(fontWoff(), { headers: { 'content-type': 'font/woff' } });
     const icon = url.pathname.match(/^\/icon-(\d+)\.png$/);
     if (icon && iconPng(Number(icon[1]))) return new Response(iconPng(Number(icon[1])), { headers: { 'content-type': 'image/png' } });
     return new Response('nicht gefunden', { status: 404 });
