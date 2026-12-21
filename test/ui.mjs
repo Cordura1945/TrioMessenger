@@ -184,6 +184,49 @@ await page.waitForTimeout(400);
 await page.screenshot({ path: `${out}/16_projekte.png` });
 await page.click('#settingsSheet [data-close]');
 
+// Zugangskarten und Auftrag (der Testserver stellt sie auf dem Nachbar-Port her)
+const showNow = (what) => fetch(url.replace(/:(\d+)\//, (_, port) => `:${Number(port) + 1}/?zeig=${what}`));
+await showNow('auftrag');
+await showNow('zugang');
+await page.waitForSelector('#approvals [data-accept]');
+await page.waitForSelector('#jobBar:not([hidden])');
+await page.screenshot({ path: `${out}/17_zugang.png` });
+const href = await page.getAttribute('#approvals [data-accept]', 'href');
+if (!/\/connect\/start\?s=[0-9a-f]{48}$/.test(href)) throw new Error('Link der Karte: ' + href);
+// In der iPhone-App: Anmeldefenster statt neuer Seite, Schließen stört nichts
+await page.evaluate(() => { window.posted = []; window.TRIO_NATIVE = { features: ['oauth'], post: (m) => window.posted.push(m) }; });
+await page.click('#approvals [data-accept]');
+const posted = await page.evaluate(() => window.posted.find((m) => m.type === 'oauth'));
+if (posted?.url !== `${href}&app=1`) throw new Error('App-Fenster: ' + JSON.stringify(posted));
+await page.evaluate(() => { window.dispatchEvent(new CustomEvent('trio:oauth', { detail: { error: 'Anmeldung abgebrochen.' } })); delete window.TRIO_NATIVE; });
+if (!(await page.locator('#approvals [data-accept]').count())) throw new Error('Karte nach Schließen des Fensters weg');
+await page.click('#approvals [data-refuse]');
+await page.waitForFunction(() => !document.querySelector('#approvals .approval'));
+await showNow('fremd');
+await showNow('verbunden');
+await page.click('#openSettings');
+await tab('projekt');
+await page.locator('#connectService').scrollIntoViewIfNeeded();
+await page.waitForTimeout(300);
+await page.screenshot({ path: `${out}/18_verbindungen.png` });
+await page.selectOption('#connectService', 'github');
+await page.click('#connectAdd');
+await page.waitForFunction(() => document.querySelectorAll('#settingsBody [data-accept]').length === 2);
+const start = await (await fetch(await page.locator('#settingsBody [data-accept]').nth(1).getAttribute('href'))).text();
+await tab('ablauf');
+await page.waitForTimeout(200);
+await page.screenshot({ path: `${out}/19_ablauf.png` });
+await page.locator('[data-approval="live"]').scrollIntoViewIfNeeded();
+await page.screenshot({ path: `${out}/20_freigaben.png` });
+await page.click('#settingsSheet [data-close]');
+page.once('dialog', (d) => d.accept());
+await page.click('#jobStop');
+await page.waitForSelector('#jobBar', { state: 'hidden' });
+const side = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+await side.setContent(start);
+await side.screenshot({ path: `${out}/21_github_seite.png` });
+await side.close();
+
 const info = await page.evaluate(() => ({
   tabs: [...document.querySelectorAll('#tabs .tab')].map((t) => t.textContent),
   ai: [...document.querySelectorAll('.row.ai .name')].map((e) => e.textContent),

@@ -56,6 +56,9 @@ export default {
 
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Nicht erlaubt', { status: 405 });
 
+    // Anmeldung bei verbundenen Diensten (src/connections.js). Geschützt durch die zufällige Anfrage-Nummer.
+    if (url.pathname.startsWith('/connect/')) return env.ROOM.get(env.ROOM.idFromName('main')).fetch(request);
+
     if (url.pathname.startsWith('/files/')) return env.ROOM.get(env.ROOM.idFromName('main')).fetch(request);
 
     switch (url.pathname) {

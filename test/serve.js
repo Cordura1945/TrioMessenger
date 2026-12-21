@@ -2,6 +2,7 @@
 // Aufruf: bun test/serve.js [port]
 import { iconPng, fontWoff } from '../src/icon.js';
 import { UI_HTML } from '../src/ui.generated.js';
+import { newJob } from '../src/jobs.js';
 import { anthropicStream, makeRoom, mockFetch, openaiStream, responsesStream } from './harness.js';
 
 const port = Number(process.argv[2] || 8787);
@@ -27,6 +28,7 @@ const fetchImpl = mockFetch({
 });
 
 const { room, connect } = makeRoom({ fetchImpl });
+room.setKey('origin', `http://localhost:${port}`);
 const sockets = new Map();
 
 Bun.serve({
@@ -35,6 +37,7 @@ Bun.serve({
     const url = new URL(req.url);
     if (url.pathname === '/ws') return server.upgrade(req) ? undefined : new Response('kein WS', { status: 400 });
     if (url.pathname.startsWith('/api/files') || url.pathname.startsWith('/files/')) return room.fetch(req);
+    if (url.pathname.startsWith('/connect/')) return room.fetch(req);
     if (url.pathname === '/') return new Response(UI_HTML, { headers: { 'content-type': 'text/html; charset=utf-8' } });
     if (url.pathname === '/font/bitter.woff') return new Response(fontWoff(), { headers: { 'content-type': 'font/woff' } });
     const icon = url.pathname.match(/^\/icon-(\d+)\.png$/);
@@ -54,6 +57,18 @@ Bun.serve({
     close(ws) {
       sockets.delete(ws);
     },
+  },
+});
+// Für Screenshots: Karten und Aufträge ohne echte Dienste zeigen (nur im Testserver).
+Bun.serve({
+  port: port + 1,
+  fetch(req) {
+    const show = new URL(req.url).searchParams.get('zeig');
+    if (show === 'zugang') room.connections.begin({ service: 'cloudflare', reason: 'Protokolle des Workers ansehen', chatId: 1, agentId: 'claude' });
+    if (show === 'fremd') room.connections.begin({ service: 'https://mcp.beispiel.com/mcp', reason: 'Wetterdaten', chatId: 1, agentId: 'grok' });
+    if (show === 'verbunden') room.connections.store.set('connection:gitlab', { id: 'gitlab', label: 'GitLab', host: 'gitlab.com', since: Date.now(), tokens: {} });
+    if (show === 'auftrag') room.saveJob(1, { ...newJob({ goal: 'Sternen-Button in der App, getestet und im Arbeitsstand', agentId: 'claude' }), state: 'wartet', pr: 12, steps: 6, spent: 0.42, wakeAt: Date.now() + 9e5, until: Date.now() + 9e5 });
+    return new Response('ok');
   },
 });
 console.log(`Trio-Testserver auf http://localhost:${port}`);

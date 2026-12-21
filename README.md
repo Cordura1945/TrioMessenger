@@ -19,6 +19,9 @@ src/
   room.js                   Chatraum: Speicher, Verbindung, Ausführen der Antworten
   team.js                   Wer ist wann dran und warum (reine Ablauflogik)
   projects.js               Projekte: Name, Beschreibung, Repository (ein Chat hat höchstens eins)
+  jobs.js                   Aufträge, die von Anfang bis Ende durchlaufen
+  connections.js            Zugänge zu Diensten per Karte (GitHub, Cloudflare, GitLab …)
+  mcp.js                    Anmeldung und Werkzeuge von Diensten über MCP
   settings.js               Standardwerte, Grenzen, Prüfung, Umstellung alter Stände
   office.js                 Text aus Word, Excel und PowerPoint
   agents.js                 Die drei KI-Mitglieder (Name, Anbieter, Standardmodell, Rolle)
@@ -39,10 +42,11 @@ src/
 
   tools/                    Werkzeuge, die die KIs aufrufen können
     tasks.js                Aufgaben-Board
-    github.js               Repo lesen, PR-Diffs, Tests, Änderungen als Pull Request
+    github.js               Repo lesen, Tests, Pull Requests öffnen, zusammenführen, live stellen
     repo-search.js          Textsuche im ganzen Repo
     files.js                Anhänge aus dem Chat öffnen (auch ältere Bilder)
-    projects.js             Aus einem Chat ein Projekt machen (immer mit Freigabe)
+    projects.js             Aus einem Chat ein Projekt machen
+    services.js             Zugang anfordern, verbundene Dienste benutzen
     memory.js               Gedächtnis des Teams, Suche im Verlauf
     web.js                  Webseiten lesen (nur Links, die ein Mensch geschickt hat)
 
@@ -111,8 +115,27 @@ Vorher klären, ob der Anbieter diese Nutzung erlaubt.
   (dann auch Pull Requests). `AGENTS.md` aus dem Repo des Projekts bekommen alle KIs mit.
 - Jeder Chat hat ein eigenes Aufgaben-Board. Das Gedächtnis gilt überall oder nur im Projekt.
 - „Was sieht Claude?“ in den Einstellungen zeigt genau den Text, den eine KI bekommt.
-- Höchstens *n* KI-Antworten am Stück (Einstellungen), danach bist du wieder dran.
+- Höchstens *n* KI-Antworten am Stück (Einstellungen), danach bist du wieder dran. Für Aufträge gelten eigene Grenzen.
 - „Stopp“ bricht sofort ab. Antwortet eine KI mit `[PASS]`, erscheint nichts.
+
+## Aufträge: von Anfang bis Ende
+
+- Was mehr als eine Antwort braucht, läuft als Auftrag (🎯 über dem Eingabefeld): umsetzen, von einer zweiten KI
+  prüfen lassen, Tests abwarten, zusammenführen, nachsehen. Beim Warten auf Tests sieht der Server selbst nach.
+- Ein Auftrag übersteht Neustarts und Störungen. Er hält an, wenn er fertig ist, eine Frage an dich hat, nicht
+  vorankommt oder eine Grenze erreicht (Antworten, Dollar). Deine nächste Nachricht setzt ihn fort.
+- Zusammengeführt wird nur mit grünen Tests und nach der Prüfung, und nur genau der geprüfte Stand.
+- Eine Karte bekommst du für: neue Zugänge, Live-Stellen, die erste Änderung je Dienst und Auftrag, jedes Löschen bei
+  einem Dienst, Änderungen an `.github/` oder `AGENTS.md`, kostenpflichtige Extras. Alles einstellbar außer Zugängen,
+  Löschen und Abläufen/Regeln.
+
+## Zugänge zu Diensten
+
+- Fehlt einer KI ein Zugang, erscheint eine Karte: „Annehmen“ öffnet die Bestätigung beim Dienst, danach arbeitet sie
+  von selbst weiter. Schlüssel kopiert niemand, und keine KI bekommt sie zu sehen.
+- GitHub: Beim ersten Mal legt Trio in deinem Konto eine eigene, private GitHub-App an, dann wählst du die Repositorys.
+  Ein eigenes Token geht weiterhin.
+- Cloudflare, GitLab, Notion, Linear, Sentry, Supabase oder jeder andere MCP-Server: Anmeldung per OAuth mit PKCE.
 
 ## Entwickeln
 

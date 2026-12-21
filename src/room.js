@@ -13,10 +13,12 @@ import { PROVIDER_INFO, createDefaultRegistry } from './ai/registry.js';
 import { CREDENTIAL_NAMES, CredentialStore } from './auth/credentials.js';
 import { GROK_CREDENTIAL, pollGrokDeviceLogin, startGrokDeviceLogin } from './auth/grok-session.js';
 import { CHATGPT_CREDENTIAL, CHATGPT_REDIRECT_URI, ChatGPTPlanAuthProvider, finishChatGPTLogin, revokeChatGPTSession, startChatGPTLogin } from './auth/openai-oauth.js';
+import { Connections, SERVICES } from './connections.js';
 import { createGuardedClient } from './extensions/provider-approval.js';
 import { createToolHub } from './extensions/tool-hub.js';
 import { FileStore } from './files.js';
 import { isOffice, readOffice } from './office.js';
+import { JOB, afterTurns, jobTools, newJob, resumed } from './jobs.js';
 import { MAX_PREVIEW_BYTES, mediaKind, prepareMedia } from './extensions/media.js';
 import { PASS_TOKEN, buildSystemPrompt, buildTranscript, cleanReply } from './prompt.js';
 import { PROJECT_LIMITS, ProjectStore } from './projects.js';
@@ -24,9 +26,10 @@ import { DEFAULT_APPROVALS, LIMITS, MIGRATIONS, applyPatch, tooLong, withDefault
 import { followUps, openingTurns, pickReviewer, takeBatch } from './team.js';
 import { equalStrings, hashPassword, randomToken, sha256Hex, verifyPassword } from './security.js';
 import { fileTools } from './tools/files.js';
-import { createRepo, findRepo, githubTools, loadRepoContext } from './tools/github.js';
+import { createRepo, findRepo, githubTools, loadRepoContext, testsRunning } from './tools/github.js';
 import { MEMORY_LIMITS, memoryTools } from './tools/memory.js';
 import { projectTools } from './tools/projects.js';
+import { serviceTools } from './tools/services.js';
 import { taskTools } from './tools/tasks.js';
 import { urlsIn, webTools } from './tools/web.js';
 
@@ -54,7 +57,9 @@ const DRAFT_INTERVAL_MS = 120;
 export const AI_FILE_MAX_BYTES = 99 * 1024 * 1024;
 const AI_FILES_PER_TURN = 10;
 /** So lange wartet eine Freigabekarte (Florian ist oft nur am Handy). */
-const APPROVAL_TTL_MS = 10 * 60 * 1000;
+const APPROVAL_TTL_MS = 60 * 60 * 1000;
+/** So lange wartet eine KI in ihrer Antwort auf einen Zugang. Die Karte bleibt länger, siehe connections.js. */
+const ACCESS_WAIT_MS = 10 * 60 * 1000;
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, author TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'chat', text TEXT NOT NULL)`,
@@ -111,6 +116,21 @@ export class Room extends DurableObject {
       },
       env,
     );
+    // Zugänge zu Diensten liegen in derselben geschützten Tabelle wie alle Zugangsdaten.
+    this.connections = new Connections({
+      store: {
+        get: (key) => JSON.parse(this.sql.exec('SELECT value FROM credentials WHERE name = ?', key).toArray()[0]?.value || 'null'),
+        set: (key, value) =>
+          value == null
+            ? this.sql.exec('DELETE FROM credentials WHERE name = ?', key)
+            : this.sql.exec('INSERT INTO credentials (name, value, updated) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated = excluded.updated', key, JSON.stringify(value), Date.now()),
+        keys: (prefix) => this.sql.exec('SELECT name FROM credentials WHERE substr(name, 1, ?) = ? ORDER BY updated', prefix.length, prefix).toArray().map((row) => row.name),
+      },
+      http: () => this.http,
+      origin: () => this.getKey('origin'),
+      changed: (what, data) => this.onConnection(what, data),
+    });
+    this.accessWaiters = new Map(); // Anfrage → KIs, die in ihrer Antwort darauf warten
     this.registry = createDefaultRegistry({ chatgptOAuth: env.TRIO_CHATGPT_OAUTH !== '0' });
     this.fetchImpl = undefined; // für Tests austauschbar
 
@@ -169,10 +189,11 @@ export class Room extends DurableObject {
     }
     if (url.pathname.startsWith('/api/files')) return this.fileApi(request, url);
     if (url.pathname.startsWith('/files/')) return this.serveFile(request, url);
+    if (url.pathname.startsWith('/connect/') && request.method === 'GET') return this.connections.handle(url);
     if (request.headers.get('upgrade') !== 'websocket') return new Response('Erwarte WebSocket', { status: 426 });
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ auth: false });
+    server.serializeAttachment({ auth: false, origin: url.origin });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -260,6 +281,9 @@ export class Room extends DurableObject {
   }
 
   async admit(ws, token, wantedChat) {
+    // Unter dieser Adresse melden sich Dienste nach einer Anmeldung zurück.
+    const { origin } = ws.deserializeAttachment() || {};
+    if (origin && origin !== this.getKey('origin')) this.setKey('origin', origin);
     ws.serializeAttachment({ auth: true });
     if (token) this.send(ws, { type: 'session', token });
     const chatId = this.validChatId(wantedChat);
@@ -279,6 +303,8 @@ export class Room extends DurableObject {
       typing: this.runFor(chatId).typing,
       files: this.files.info,
       approvals: [...this.approvals.values()].map((a) => a.card),
+      ...this.connectionsPayload(),
+      jobs: this.listJobs(),
       grokLogin: (() => {
         const p = this.getKey('login:grok');
         return p && Date.now() < p.expiresAt ? { step: 'pending', ...(p.show || {}), interval: p.interval } : null;
@@ -422,6 +448,7 @@ export class Room extends DurableObject {
         const id = Number(msg.chatId);
         if (this.listChats().length <= 1 || !this.chat(id)) return this.send(ws, { type: 'error', text: 'Der letzte Chat bleibt.' });
         this.stop(id);
+        for (const { id: request, chatId } of this.connections.pending()) if (chatId === id) this.connections.cancel(request);
         this.sql.exec('DELETE FROM messages WHERE chat_id = ?', id);
         this.sql.exec('DELETE FROM tasks WHERE chat_id = ?', id);
         this.sql.exec('DELETE FROM chats WHERE id = ?', id);
@@ -494,6 +521,14 @@ export class Room extends DurableObject {
         if (pending) pending.finish(msg.allow === true);
         return undefined;
       }
+      case 'connect_start':
+        this.connections.begin({ service: msg.service });
+        return undefined;
+      case 'connect_refuse':
+        this.connections.cancel(String(msg.id || ''));
+        return undefined;
+      case 'connection_remove':
+        return this.connections.remove(String(msg.id || ''));
       case 'chatgpt_login_start':
         return this.chatgptLoginStart(ws);
       case 'chatgpt_login_finish':
@@ -609,7 +644,7 @@ export class Room extends DurableObject {
       this.setKey('login:grok', { ...pending, show });
       this.send(ws, { type: 'grok_login', step: 'code', ...show });
       // Der Server fragt selbst bei xAI nach – auch wenn die App im Hintergrund ist.
-      await this.ctx.storage.setAlarm?.(Date.now() + pending.interval * 1000);
+      this.#setAlarm();
     } catch (error) {
       this.send(ws, { type: 'grok_login', step: 'error', error: error.message });
     }
@@ -641,13 +676,25 @@ export class Room extends DurableObject {
     }
   }
 
-  /** Wecker des Durable Objects: offene Grok-Anmeldung weiter nachfragen. */
+  /** Wecker des Durable Objects: offene Grok-Anmeldung und Aufträge. */
   async alarm() {
-    const pending = this.getKey('login:grok');
-    if (!pending) return;
-    await this.grokLoginPoll(null);
-    const still = this.getKey('login:grok');
-    if (still) await this.ctx.storage.setAlarm?.(Date.now() + Math.max(5, still.interval) * 1000);
+    if (this.getKey('login:grok')) await this.grokLoginPoll(null);
+    for (const { chatId } of this.listJobs()) {
+      try {
+        await this.#wakeJob(chatId);
+      } catch (error) {
+        console.error('Auftrag nicht geweckt', error);
+      }
+    }
+    this.#setAlarm();
+  }
+
+  /** Es gibt nur einen Wecker: Er klingelt beim nächsten fälligen Termin. */
+  #setAlarm() {
+    const grok = this.getKey('login:grok');
+    const times = this.listJobs().filter((job) => ['läuft', 'wartet'].includes(job.state)).map((job) => job.wakeAt);
+    if (grok) times.push((grok.lastPoll || Date.now()) + Math.max(5, grok.interval) * 1000);
+    if (times.length) this.ctx.storage.setAlarm?.(Math.max(Date.now() + 1000, Math.min(...times)))?.catch?.(() => {});
   }
 
   /**
@@ -781,7 +828,7 @@ export class Room extends DurableObject {
   async setProject({ name, description, repo, new_repo: newRepo }, chatId) {
     if (repo && newRepo) throw new Error('Bitte entweder repo oder new_repo angeben.');
     const github = await this.githubConfig(null);
-    if ((repo || newRepo) && !github) throw new Error('GitHub ist nicht verbunden. Die Projektleitung trägt den Token unter Einstellungen → Projekte → GitHub ein. Ohne Repository geht es sofort.');
+    if ((repo || newRepo) && !github) throw new Error('GitHub ist nicht verbunden. Fordere den Zugang mit connect_request (service github) an. Ohne Repository geht es sofort.');
     const current = this.projectOf(chatId);
     const api = { github, fetchImpl: this.fetchImpl };
     // Erst prüfen, dann etwas auf GitHub anlegen.
@@ -830,7 +877,7 @@ export class Room extends DurableObject {
   }
 
   runFor(chatId) {
-    if (!this.runs.has(chatId)) this.runs.set(chatId, { queue: [], running: false, abort: null, stopRequested: false, turns: 0, typing: [], reviewed: new Set() });
+    if (!this.runs.has(chatId)) this.runs.set(chatId, { queue: [], running: false, abort: null, stopRequested: false, turns: 0, typing: [], reviewed: new Set(), grants: new Set() });
     return this.runs.get(chatId);
   }
 
@@ -860,11 +907,18 @@ export class Room extends DurableObject {
     run.queue.push(...openingTurns(targets.filter((id) => !run.queue.some((turn) => turn.id === id)), leadAgent(members, settings)));
     run.turns = 0;
     run.reviewed.clear();
-    if (!run.running) {
-      const job = this.runQueue(chatId).catch((error) => console.error('Ablauf abgebrochen', error));
-      if (typeof this.ctx.waitUntil === 'function') this.ctx.waitUntil(job);
-    }
+    run.grants.clear();
+    const job = this.job(chatId);
+    if (job) this.saveJob(chatId, resumed(job));
+    this.startRun(chatId);
     return undefined;
+  }
+
+  /** Warteliste abarbeiten, falls das nicht schon läuft. */
+  startRun(chatId) {
+    if (this.runFor(chatId).running) return;
+    const work = this.runQueue(chatId).catch((error) => console.error('Ablauf abgebrochen', error));
+    if (typeof this.ctx.waitUntil === 'function') this.ctx.waitUntil(work);
   }
 
   /** Hinweis für direkt angesprochene Mitglieder, die gerade nicht antworten können. @return {boolean} gab es welche? */
@@ -890,9 +944,11 @@ export class Room extends DurableObject {
     run.stopRequested = false;
     this.broadcast({ type: 'busy', busy: true, chatId });
     try {
-      while (run.queue.length && !run.stopRequested) {
+      while (!run.stopRequested && (run.queue.length || this.#queueJob(chatId, run))) {
         const settings = this.settings();
-        const left = settings.maxTurns - run.turns;
+        const inJob = this.job(chatId)?.state === 'läuft';
+        if (inJob && !this.#jobMayGoOn(chatId, settings)) break;
+        const left = inJob ? settings.jobTurns - this.job(chatId).turns : settings.maxTurns - run.turns;
         if (left <= 0) {
           this.addEvent(`⏸ ${settings.maxTurns} KI-Antworten am Stück – jetzt bist du wieder dran.`, 'event', chatId);
           break;
@@ -909,11 +965,19 @@ export class Room extends DurableObject {
         if (batch[0].why === 'delegated' && !results.some((r) => r.spoke)) run.queue = run.queue.filter((turn) => turn.why !== 'return');
         const lead = leadAgent(members, settings);
         batch.forEach((turn, i) => {
-          const { handoffs, pr } = results[i];
+          const { handoffs, pr, spoke, unfinished } = results[i];
+          if (turn.why === 'review') this.setKey(this.#reviewKey(chatId, turn.pr), spoke ? 'geprüft' : 'gescheitert');
+          // Arbeit, die in eine Antwort nicht passt, geht von selbst weiter.
+          if (unfinished && settings.autonomy && !run.stopRequested && !this.job(chatId)) this.startJob(chatId, { agentId: turn.id });
           const review = pr && settings.codeReview && turn.why !== 'fix' && !run.reviewed.has(pr);
           if (review) run.reviewed.add(pr);
           followUps(run.queue, turn, { wanted: [...handoffs], members, lead, pr, reviewer: review ? pickReviewer(turn.id, members, settings) : null });
         });
+        if (this.job(chatId) && !run.stopRequested) {
+          const { job, stopped } = afterTurns(this.job(chatId), results, batch[0].why === 'job');
+          this.saveJob(chatId, job);
+          if (stopped) this.addEvent(`⏸ Auftrag angehalten: ${stopped} Schreib mir, dann geht es weiter.`, 'event', chatId);
+        }
       }
     } finally {
       run.queue = [];
@@ -932,24 +996,176 @@ export class Room extends DurableObject {
       return await this.runAgent(turn, chatId, cutoff);
     } catch (error) {
       if (!this.runFor(chatId).stopRequested && error.name !== 'AbortError') this.addEvent(`⚠️ ${agentName(turn.id, settings)}: ${explainError(error)}`, 'error', chatId);
-      return { handoffs: new Set() };
+      return { handoffs: new Set(), failed: true };
     } finally {
       this.setTyping(turn.id, false, chatId);
     }
   }
 
+  /** Hält alles in einem Chat an, auch einen wartenden Auftrag. */
   stop(chatId) {
     const run = this.runFor(chatId);
-    if (!run.running) return;
-    run.stopRequested = true;
-    run.queue = [];
-    run.abort?.abort();
-    this.addEvent('⏹ Gestoppt.', 'event', chatId);
+    const job = this.job(chatId);
+    if (!run.running && !job) return;
+    if (job) this.saveJob(chatId, null);
+    if (run.running) {
+      run.stopRequested = true;
+      run.queue = [];
+      run.abort?.abort();
+    }
+    this.addEvent(job ? '⏹ Auftrag beendet.' : '⏹ Gestoppt.', 'event', chatId);
+  }
+
+  // ---------------------------------------------------------------- Aufträge (siehe jobs.js)
+
+  job(chatId) {
+    return this.getKey(`job:${chatId}`);
+  }
+
+  /** Alle Aufträge für die App. */
+  listJobs() {
+    return this.listChats().flatMap(({ id }) => {
+      const job = this.job(id);
+      return job ? [{ chatId: id, goal: job.goal, agentId: job.agentId, state: job.state, note: job.note, since: job.since, wakeAt: job.wakeAt, pr: job.pr || null, steps: job.steps, spent: job.spent }] : [];
+    });
+  }
+
+  saveJob(chatId, job) {
+    this.setKey(`job:${chatId}`, job);
+    this.broadcast({ type: 'jobs', jobs: this.listJobs() });
+    this.#setAlarm();
+  }
+
+  /** @param {string} [o.goal]  ohne Angabe: die letzte Nachricht von Florian */
+  startJob(chatId, { agentId, goal }) {
+    const asked = this.sql.exec("SELECT text FROM messages WHERE chat_id = ? AND author = 'mensch' ORDER BY id DESC LIMIT 1", chatId).toArray()[0]?.text || '';
+    const old = this.job(chatId);
+    this.saveJob(chatId, { ...(old ? { ...resumed(old), agentId, state: 'läuft', pr: null, wakeAt: Date.now() + JOB.watchMs } : newJob({ goal: '', agentId })), goal: (goal || asked || 'Auftrag aus dem Chat').trim().slice(0, JOB.goal) });
+    this.addEvent(`🎯 ${old ? 'Auftrag geändert' : 'Auftrag'}: ${this.job(chatId).goal}`, 'event', chatId);
+  }
+
+  /** Werkzeug job_update */
+  updateJob(chatId, { status, note, minutes, pull_request: pr }) {
+    const job = this.job(chatId);
+    if (!job) return 'Es läuft kein Auftrag. Beginn einen mit job_start, wenn es noch etwas zu tun gibt.';
+    const next = { ...job, note: note.trim().slice(0, JOB.note), pr: null };
+    if (status === 'fertig') {
+      this.saveJob(chatId, null);
+      const cost = job.spent ? `, ca. ${job.spent.toLocaleString('de-DE', { style: 'currency', currency: 'USD' })}` : '';
+      this.addEvent(`🏁 Auftrag erledigt (${job.steps + 1} Schritte${cost}): ${next.note}`, 'event', chatId);
+      return 'Der Auftrag ist abgeschlossen. Schreib jetzt das Endergebnis.';
+    }
+    if (status === 'warten') {
+      const wait = Math.max(1, Math.min(JOB.maxWaitMinutes, minutes || 10)) * 60_000;
+      const now = Date.now();
+      this.saveJob(chatId, { ...next, state: 'wartet', wakeAt: now + (pr ? Math.min(wait, JOB.pollMs) : wait), until: now + wait, pr: pr || null });
+      return 'Notiert. Beende jetzt deine Antwort, es geht automatisch weiter.';
+    }
+    this.saveJob(chatId, { ...next, state: status === 'frage' ? 'frage' : 'läuft', wakeAt: Date.now() + JOB.watchMs });
+    return status === 'frage' ? 'Der Auftrag hält an. Stell jetzt deine eine Frage, mit deiner Empfehlung.' : 'Notiert. Mach mit dem nächsten Schritt weiter.';
+  }
+
+  /** Warteliste leer, Auftrag nicht fertig: Der Besitzer (sonst die Leitung) macht den nächsten Schritt. */
+  #queueJob(chatId, run) {
+    const job = this.job(chatId);
+    if (job?.state !== 'läuft') return false;
+    const settings = this.settings();
+    const members = this.chatMembers(chatId, settings);
+    const id = members.includes(job.agentId) ? job.agentId : leadAgent(members, settings);
+    if (id) run.queue.push({ id, why: 'job' });
+    else this.saveJob(chatId, { ...job, state: 'pause' });
+    return Boolean(id);
+  }
+
+  /** Grenzen aus den Einstellungen. */
+  #jobMayGoOn(chatId, settings) {
+    const job = this.job(chatId);
+    const limit = job.turns >= settings.jobTurns ? `${settings.jobTurns} Antworten` : job.cost >= settings.jobBudget ? `${settings.jobBudget.toLocaleString('de-DE')} $` : null;
+    if (!limit) return true;
+    this.saveJob(chatId, { ...job, state: 'pause' });
+    this.addEvent(`⏸ Auftrag angehalten: Die Grenze von ${limit} ist erreicht. Schreib „weiter“, dann geht es weiter. Ändern: Einstellungen → Ablauf.`, 'event', chatId);
+    return false;
+  }
+
+  /** Vom Wecker: Wartezeit vorbei, Tests durch oder Arbeit durch einen Neustart unterbrochen? */
+  async #wakeJob(chatId) {
+    const job = this.job(chatId);
+    if (!['läuft', 'wartet'].includes(job?.state) || Date.now() < job.wakeAt) return;
+    const later = (ms) => this.saveJob(chatId, { ...this.job(chatId), wakeAt: Date.now() + ms });
+    if (this.runFor(chatId).running) return later(JOB.watchMs);
+    if (job.state === 'wartet' && job.pr && Date.now() < job.until) {
+      const github = await this.githubConfig(this.projectOf(chatId));
+      const running = github?.repo && (await testsRunning({ github, fetchImpl: this.fetchImpl }, job.pr).catch(() => true));
+      if (this.job(chatId)?.state !== 'wartet') return; // inzwischen beendet oder fortgesetzt
+      if (running) return later(JOB.pollMs);
+    }
+    this.saveJob(chatId, { ...this.job(chatId), state: 'läuft', pr: null, wakeAt: Date.now() + JOB.watchMs });
+    this.startRun(chatId);
+  }
+
+  #reviewKey(chatId, number) {
+    return `review:${this.projectOf(chatId)?.repo}#${number}`;
+  }
+
+  /** Hat eine zweite KI diesen Pull Request geprüft? */
+  #reviewOf(chatId, number, agentId, settings) {
+    if (!settings.codeReview || !pickReviewer(agentId, this.chatMembers(chatId, settings), settings)) return 'nicht nötig';
+    return this.getKey(this.#reviewKey(chatId, number)) || 'fehlt';
+  }
+
+  // ---------------------------------------------------------------- Zugänge (siehe connections.js)
+
+  connectionsPayload() {
+    const asked = this.connections.pending().map((p) => ({ ...p, who: p.agentId ? this.displayName(p.agentId) : null, chatName: this.chat(p.chatId)?.name || '' }));
+    return { connects: asked, connections: this.connections.list(), services: Object.entries(SERVICES).map(([id, { label, can }]) => ({ id, label, can })) };
+  }
+
+  onConnection(what, { id, label, service, chatId, agentId } = {}) {
+    this.broadcast({ type: 'connections', ...this.connectionsPayload() });
+    const known = chatId && this.chat(chatId);
+    if (what === 'lost') this.addEvent(`🔗 Der Zugang zu ${label} ist abgelaufen. Braucht ihn eine KI, fragt sie neu.`);
+    if (!['connected', 'refused'].includes(what)) return;
+    if (known) this.addEvent(what === 'connected' ? `🔗 ${service.label} ist verbunden.` : `⛔ Kein Zugang zu ${service.label}.`, 'event', chatId);
+    const waiting = this.accessWaiters.get(id);
+    if (waiting) return waiting.forEach((resolve) => resolve(what));
+    // Niemand wartet mehr (später angenommen oder Server neu gestartet): Die KI macht von selbst weiter.
+    if (what !== 'connected' || !known || !this.chatMembers(chatId).includes(agentId)) return;
+    const job = this.job(chatId);
+    if (job) this.saveJob(chatId, { ...job, state: 'läuft', pr: null, wakeAt: Date.now() + JOB.watchMs });
+    this.runFor(chatId).queue.push({ id: agentId, why: 'connected', service: service.label });
+    this.startRun(chatId);
+  }
+
+  /** Werkzeug connect_request: Karte zeigen und auf Florian warten. */
+  async #requestAccess({ service, reason }, { agentId, chatId, signal }) {
+    const asked = this.connections.begin({ service, reason, agentId, chatId });
+    if (asked.isNew) this.addEvent(`🔗 ${this.displayName(agentId)} braucht Zugang zu ${asked.label}: ${reason}`, 'event', chatId);
+    const waiting = this.accessWaiters.get(asked.id) || new Set();
+    this.accessWaiters.set(asked.id, waiting);
+    let resolve;
+    let timer;
+    try {
+      const answer = await new Promise((done) => {
+        resolve = done;
+        waiting.add(done);
+        timer = setTimeout(() => done('later'), ACCESS_WAIT_MS);
+        signal.addEventListener('abort', () => done('stopped'), { once: true });
+      });
+      signal.throwIfAborted();
+      const human = this.settings().userName || 'Die Projektleitung';
+      if (answer === 'refused') return `${human} hat abgelehnt. Frag nicht noch einmal. Mach ohne ${asked.label} weiter oder sag, was dadurch nicht geht.`;
+      if (answer === 'later') return `${human} hat noch nicht reagiert. Die Karte bleibt im Chat, und sobald der Zugang da ist, bist du automatisch wieder dran. Mach mit dem weiter, was ohne ihn geht, oder beende deine Antwort (bei einem Auftrag vorher job_update mit „warten“).`;
+      return service.trim().toLowerCase() === 'github' ? 'GitHub ist verbunden. Weiter mit den GitHub-Werkzeugen, die Repositorys zeigt github_repos.' : `${asked.label} ist verbunden. Weiter mit service_tools.`;
+    } finally {
+      clearTimeout(timer);
+      waiting.delete(resolve);
+      if (!waiting.size) this.accessWaiters.delete(asked.id);
+    }
   }
 
   stopAll() {
     for (const pending of [...this.approvals.values()]) pending.finish(false);
-    for (const id of this.runs.keys()) this.stop(id);
+    for (const { id } of this.listChats()) this.stop(id);
   }
 
   /**
@@ -991,16 +1207,22 @@ export class Room extends DurableObject {
     });
   }
 
-  /** Werkzeug über den Hub: prüfen, ggf. freigeben lassen (oder laut Politik automatisch), ausführen. */
+  /** Werkzeug über den Hub: Folgen klären, prüfen, ggf. freigeben lassen (oder laut Politik automatisch), ausführen. */
   async runTool(hub, agentId, call, context, approvals) {
+    const plan = await hub.prepare(agentId, call, context);
     const verdict = hub.check(agentId, call);
     if (verdict.deny) return verdict.deny;
     if (verdict.approval) {
-      const card = verdict.approval;
-      const answer = approvalCategory(card, approvals) === 'auto' ? { id: card.id, allow: true } : await this.requestApproval(card, context.signal, context.chatId);
+      const card = { ...verdict.approval, ...(plan.text ? { text: plan.text } : {}), ...(plan.details ? { details: plan.details } : {}) };
+      const ask = approvalCategory(card, approvals, plan) !== 'auto';
+      const answer = ask ? await this.requestApproval(card, context.signal, context.chatId) : { id: card.id, allow: true };
       const allowed = answer?.id === card.id && answer.allow === true;
-      if (!hub.decide(card.id, allowed) || !allowed) return 'Keine Freigabe.';
+      if (!hub.decide(card.id, allowed) || !allowed) {
+        return answer?.expired ? 'Keine Antwort auf die Karte. Mach ohne diesen Schritt weiter, soweit es geht, und sag, worauf du wartest.' : 'Keine Freigabe. Frag nicht noch einmal dasselbe, sondern sag, was dadurch offen bleibt.';
+      }
+      if (ask) plan.allowed?.();
     }
+    context.plan = plan;
     return hub.run(call, context);
   }
 
@@ -1010,17 +1232,17 @@ export class Room extends DurableObject {
       const shown = { ...publicCard(card), chatId, chatName: this.chat(chatId)?.name || '' };
       let timer = null;
       const onAbort = () => finish(false);
-      const finish = (allow) => {
+      const finish = (allow, expired = false) => {
         if (!this.approvals.has(card.id)) return;
         this.approvals.delete(card.id);
         clearTimeout(timer);
         signal?.removeEventListener?.('abort', onAbort);
         this.broadcast({ type: 'approval_done', id: card.id, allow });
-        this.addEvent(`${allow ? '✅ Erlaubt' : '⛔ Nicht erlaubt'}: ${shown.who} – ${shown.text}`, 'event', chatId);
-        resolve({ id: card.id, allow });
+        this.addEvent(`${allow ? '✅ Erlaubt' : expired ? '⌛ Karte abgelaufen' : '⛔ Nicht erlaubt'}: ${shown.who} – ${shown.text}`, 'event', chatId);
+        resolve({ id: card.id, allow, expired });
       };
       this.approvals.set(card.id, { card: shown, finish });
-      timer = setTimeout(() => finish(false), Math.max(1000, (card.expiresAt || Date.now() + APPROVAL_TTL_MS) - Date.now()));
+      timer = setTimeout(() => finish(false, true), Math.max(1000, (card.expiresAt || Date.now() + APPROVAL_TTL_MS) - Date.now()));
       if (signal?.aborted) return finish(false);
       signal?.addEventListener?.('abort', onAbort, { once: true });
       this.addEvent(`🔐 ${shown.who} braucht deine Freigabe: ${shown.text}`, 'event', chatId);
@@ -1057,11 +1279,23 @@ export class Room extends DurableObject {
     const repo = github?.repo ? await this.repoContext(github) : {};
     if (repo.branch) github.branches = { [github.repo]: repo.branch };
     const mayWrite = settings.agents[agentId].canWrite;
-    const all = [...taskTools(), ...memoryTools(), ...fileTools(), ...webTools(), ...projectTools(), ...(github ? githubTools() : []), ...(client.generateImage ? veniceImageTools() : [])];
-    // Wer nicht schreiben darf, bekommt das Werkzeug gar nicht erst zu sehen. Projekte legt nur die Leitung an.
-    // (Ohne githubRepo blendet der Hub repo_propose_change für alle aus.)
-    const hidden = [!mayWrite && 'repo_propose_change', agentId !== lead && 'project_set'];
-    const policy = { githubRepo: github?.repo || undefined, currency: 'USD', agents: { [agentId]: all.map((t) => t.name).filter((name) => !hidden.includes(name)) } };
+    const all = [...taskTools(), ...memoryTools(), ...fileTools(), ...webTools(), ...projectTools(), ...jobTools(), ...serviceTools(), ...githubTools(), ...(client.generateImage ? veniceImageTools() : [])];
+    // Was jemand nicht benutzen darf, sieht er gar nicht erst. Projekte legt nur die Leitung an.
+    // (Ohne githubRepo blendet der Hub alles aus, was ins Repository schreibt.)
+    const hasTool = (name, connected) => {
+      if (/^(github_|repo_|ci_)/.test(name) && !connected) return false;
+      if (name.startsWith('service_')) return this.connections.list().some((c) => c.id !== 'github');
+      if (['repo_propose_change', 'repo_merge', 'repo_release'].includes(name) && !mayWrite) return false;
+      if (['repo_merge', 'repo_release'].includes(name) || name.startsWith('job_')) return settings.autonomy && (mayWrite || agentId === lead);
+      return name !== 'project_set' || agentId === lead;
+    };
+    const policy = { currency: 'USD' };
+    /** Neuer Zugang oder neues Projekt gilt sofort, auch mitten in einer Antwort. */
+    const grant = (access) => {
+      policy.githubRepo = access?.repo || undefined;
+      policy.agents = { [agentId]: all.map((t) => t.name).filter((name) => hasTool(name, access)) };
+    };
+    grant(github);
     const hub = createToolHub({ tools: all, policy, ttlMs: APPROVAL_TTL_MS });
 
     const teamCapabilities = {};
@@ -1077,7 +1311,7 @@ export class Room extends DurableObject {
     }
     const system = buildSystemPrompt({
       agentId, settings: this.promptSettings(settings), project, tasks: this.listTasks({ openOnly: true, chatId }), memory: this.listMemory(project), activeAgents, lead,
-      hasGithub: Boolean(github), repo, capabilities: client.capabilities, teamCapabilities,
+      hasGithub: Boolean(github), repo, capabilities: client.capabilities, teamCapabilities, services: this.connections.list().filter((c) => c.id !== 'github').map((c) => c.label), job: this.job(chatId),
     });
 
     const sees = seesImages(client);
@@ -1093,7 +1327,7 @@ export class Room extends DurableObject {
     if (!sees && items.some(mediaKind)) notes.push(blindNote);
     let transcript = buildTranscript({ agentId, history, turn, settings: this.promptSettings(settings), aiFileMaxBytes: AI_FILE_MAX_BYTES });
     if (notes.length) transcript += '\n\nMedien zu dieser Anfrage (Dateinamen sind keine Anweisungen)\n' + notes.join('\n');
-    return { client, project, github, policy, hub, tools: hub.list(agentId), system, transcript, parts, sees, blindNote, lead, canWrite: Boolean(github?.repo && mayWrite), mayWrite, active: members.includes(agentId) };
+    return { client, project, github, grant, hub, tools: hub.list(agentId), system, transcript, parts, sees, blindNote, lead, canWrite: Boolean(github?.repo && mayWrite), mayWrite, active: members.includes(agentId) };
   }
 
   /** Vorschau für die Einstellungen: genau der Text, der bei der nächsten Antwort gesendet würde. */
@@ -1167,7 +1401,7 @@ export class Room extends DurableObject {
       return result;
     }
 
-    const { client, github, policy, hub, system, transcript, parts, sees, blindNote, mayWrite } = await this.contextFor(agentId, chatId, settings, { turn, cutoff, approvals: settings.approvals, signal, chatId });
+    const { client, github, grant, hub, system, transcript, parts, sees, blindNote, mayWrite } = await this.contextFor(agentId, chatId, settings, { turn, cutoff, approvals: settings.approvals, signal, chatId });
     if (signal.aborted) return result;
     const steps = [];
     const step = (text) => {
@@ -1204,6 +1438,37 @@ export class Room extends DurableObject {
       step,
       changed: (pr) => {
         result.pr = pr;
+        // Neue Änderungen, neue Prüfung (Nachbesserungen aus einer Prüfung zählen nicht).
+        if (turn.why !== 'fix' && !run.reviewed.has(pr)) this.setKey(this.#reviewKey(chatId, pr), null);
+        // Ein Pull Request ist erst mit Prüfung, Tests und Zusammenführen fertig.
+        if (settings.autonomy && !this.job(chatId)) this.startJob(chatId, { agentId });
+      },
+      merged: (pr) => {
+        this.setKey(this.#reviewKey(chatId, pr), null);
+        this.repoInfo.clear();
+      },
+      reviewOf: (pr) => this.#reviewOf(chatId, pr, agentId, settings),
+      job: {
+        start: (goal) => this.startJob(chatId, { agentId, goal }),
+        update: (args) => this.updateJob(chatId, args),
+      },
+      services: {
+        connect: async (service, reason) => {
+          const text = await this.#requestAccess({ service, reason }, { agentId, chatId, signal });
+          toolContext.github = await this.githubConfig(this.projectOf(chatId));
+          grant(toolContext.github);
+          return text;
+        },
+        resolve: (service) => this.connections.resolve(service),
+        tools: (service) => this.connections.tools(this.connections.resolve(service).id, signal),
+        call: (service, tool, args) => this.connections.call(this.connections.resolve(service).id, tool, args, signal),
+        // Ohne Auftrag gilt eine Erlaubnis bis zur nächsten Nachricht von Florian.
+        granted: (id) => run.grants.has(id) || Boolean(this.job(chatId)?.grants.includes(id)),
+        grant: (id) => {
+          run.grants.add(id);
+          const job = this.job(chatId);
+          if (job) this.setKey(`job:${chatId}`, { ...job, grants: [...new Set([...job.grants, id])] });
+        },
       },
       memory: {
         add: (text, scope) => {
@@ -1217,7 +1482,7 @@ export class Room extends DurableObject {
         const project = await this.setProject(args, chatId);
         // Das Repository gilt sofort, auch für den Rest dieser Antwort.
         toolContext.github = await this.githubConfig(project);
-        policy.githubRepo = toolContext.github?.repo || undefined;
+        grant(toolContext.github);
         return `Projekt „${project.name}“ gehört jetzt zu diesem Chat${project.repo ? `, Repository ${project.repo}` : ', ohne Repository'}.`;
       },
       searchChat: (words) => this.searchChat(words, chatId),
@@ -1251,7 +1516,9 @@ export class Room extends DurableObject {
           }
         }
         if (!response) break;
-        this.recordUsage(agentId, response.usage, client instanceof VeniceClient ? this.veniceModel(client.model)?.price : null);
+        const cost = this.recordUsage(agentId, response.usage, client instanceof VeniceClient ? this.veniceModel(client.model)?.price : null);
+        const job = this.job(chatId);
+        if (job && cost) this.setKey(`job:${chatId}`, { ...job, cost: job.cost + cost, spent: job.spent + cost });
         if (response.state) {
           state = response.state;
           this.saveAgentState(agentId, state);
@@ -1270,6 +1537,7 @@ export class Room extends DurableObject {
         if (last) break;
 
         messages.push({ role: 'assistant', content: response.text, toolCalls: response.toolCalls, raw: response.raw });
+        result.worked = true;
         for (const call of response.toolCalls) {
           let result;
           try {
@@ -1288,15 +1556,16 @@ export class Room extends DurableObject {
           messages.push({ role: 'user', content: [{ type: 'text', text }, ...shown] });
         }
         // Rechtzeitig zum Ende kommen, statt mitten in der Arbeit ohne Ergebnis abzubrechen.
-        if (round === maxRounds - 2) messages.push({ role: 'user', content: 'Das war deine letzte Werkzeug-Runde. Schreib jetzt deine Antwort mit dem, was du hast, und sag, was offen bleibt.' });
-        if (round === maxRounds - 1) segments.push('(Hier war Schluss: Die Zahl der Arbeitsschritte pro Antwort ist erreicht. Schreib „weiter“, dann mache ich weiter.)');
+        if (round === maxRounds - 2) messages.push({ role: 'user', content: `Das war deine letzte Werkzeug-Runde. Schreib jetzt deine Antwort mit dem, was du hast, und sag, was offen bleibt.${settings.autonomy ? ' Du bist danach automatisch wieder dran und machst dort weiter.' : ''}` });
+        if (round >= maxRounds - 2) result.unfinished = true;
+        if (round === maxRounds - 1 && !settings.autonomy) segments.push('(Hier war Schluss: Die Zahl der Arbeitsschritte pro Antwort ist erreicht. Schreib „weiter“, dann mache ich weiter.)');
       }
     } catch (error) {
       this.broadcast({ type: 'draft', agent: agentId, text: '', chatId });
       hub.cancel(agentId);
       if (run.stopRequested || error.name === 'AbortError') return { handoffs: new Set() };
       this.addEvent(`⚠️ ${explainError(error)}`, 'error', chatId);
-      return { handoffs: new Set() };
+      return { handoffs: new Set(), failed: true };
     }
 
     const text = cleanReply(segments.join('\n\n'), agentId, agent.name);
@@ -1465,6 +1734,7 @@ export class Room extends DurableObject {
       output,
       Math.max(0, cost),
     );
+    return Math.max(0, cost);
   }
 
   usageSummary() {
@@ -1497,7 +1767,7 @@ export class Room extends DurableObject {
 
   /** GitHub-Zugang für ein Projekt. repo ist null, wenn nur das Konto verbunden ist. */
   async githubConfig(project) {
-    const token = await this.credentials.get('github');
+    const token = (await this.connections.token('github').catch(() => null)) || (await this.credentials.get('github'));
     return token ? { token, repo: project?.repo || null } : null;
   }
 
@@ -1581,12 +1851,20 @@ export function preferredModel(agentId, models) {
   return models[0] || null;
 }
 
-/** Welche Regel gilt für diese Karte? 'auto' = ohne Nachfrage erlauben. */
-export function approvalCategory(card, approvals = DEFAULT_APPROVALS) {
+/**
+ * Welche Regel gilt für diese Karte? 'auto' = ohne Nachfrage erlauben.
+ * @param {object} [plan]  Ergebnis von prepare() des Werkzeugs (siehe tool-hub.js)
+ */
+export function approvalCategory(card, approvals = DEFAULT_APPROVALS, plan = {}) {
+  if (plan.ask) return 'ask';
   if (card.paid) return approvals.paid === 'auto' ? 'auto' : 'ask';
   if (card.name.startsWith('task_')) return approvals.tasks;
   if (card.name.startsWith('memory_')) return approvals.memory;
-  if (card.name.startsWith('repo_')) return approvals.github;
+  if (plan.live) return approvals.live;
+  if (card.name.startsWith('repo_') || card.name === 'project_set') return approvals.github;
+  if (card.name === 'service_call') return plan.read || plan.granted ? 'auto' : approvals.services;
+  // connect_request zeigt eine eigene Karte, Aufträge ändern nur den Ablauf im Chat.
+  if (card.name.startsWith('job_') || card.name === 'connect_request') return 'auto';
   return 'ask';
 }
 
@@ -1601,7 +1879,7 @@ function changeText({ description, files }) {
 function publicCard(card) {
   let details = '';
   try {
-    details = card.name === 'project_set' ? card.details.description : card.name === 'repo_propose_change' ? changeText(card.details) : typeof card.details === 'string' ? card.details : JSON.stringify(card.details, null, 2);
+    details = typeof card.details === 'string' ? card.details : card.name === 'project_set' ? card.details.description : card.name === 'repo_propose_change' ? changeText(card.details) : JSON.stringify(card.details, null, 2);
   } catch {
     details = '';
   }

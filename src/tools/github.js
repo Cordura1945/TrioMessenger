@@ -1,12 +1,18 @@
 // Werkzeuge für ein GitHub-Repository: lesen und Änderungen als Pull Request vorschlagen.
 // Gearbeitet wird auf dem Arbeitsstand: „dev“, wenn es den Branch gibt, sonst der Standard-Branch.
-// Geschrieben wird nur in eigene Branches; dorthin und auf main schreibt keine KI direkt.
+// Geschrieben wird nur in eigene Branches. In den Arbeitsstand kommt eine Änderung nur über einen
+// Pull Request mit grünen Tests und Prüfung, live nur, wenn Florian es mit einer Karte erlaubt.
+import { AGENTS } from '../agents.js';
 import { cleanRepo } from '../projects.js';
 import { searchTarball } from './repo-search.js';
 
 const MAX_FILE_CHARS = 40_000;
 const MAX_DIFF_CHARS = 30_000;
-const ACTIONS_HINT = 'Der GitHub-Token braucht dafür das Leserecht „Actions“.';
+const ACTIONS_HINT = 'Dafür fehlt das Leserecht „Actions“ (mit connect_request, service github, anfordern).';
+/** Abläufe und Regeln der KIs ändert keine KI ohne Karte. */
+const SENSITIVE = /^(\.github\/|AGENTS\.md$)/i;
+/** So lange nach einem Commit können Tests noch in der Warteschlange fehlen. */
+const TESTS_APPEAR_MS = 3 * 60_000;
 /** Größere Dateien nur stellenweise ändern – sonst geht verloren, was die KI nicht gelesen hat. */
 const MAX_OVERWRITE_BYTES = 8_000;
 
@@ -23,7 +29,7 @@ export function githubTools() {
       async run(_args, ctx) {
         const repos = await client(ctx, { repo: null }).request('GET', '/user/repos?per_page=100&sort=pushed');
         step(ctx, 'sieht sich die Liste der Repositorys an');
-        return repos.length ? repos.map((r) => `${r.full_name}${r.private ? ' (privat)' : ''}${r.description ? ` – ${r.description.slice(0, 120)}` : ''}`).join('\n') : 'Der GitHub-Token sieht keine Repositorys.';
+        return repos.length ? repos.map((r) => `${r.full_name}${r.private ? ' (privat)' : ''}${r.description ? ` – ${r.description.slice(0, 120)}` : ''}`).join('\n') : 'GitHub ist verbunden, aber ohne Repositorys. Fordere mit connect_request (service github) die nötigen an.';
       },
     },
     {
@@ -206,7 +212,27 @@ export function githubTools() {
         },
         required: ['branch', 'title', 'files'],
       },
+      prepare({ title, files }) {
+        const touched = files.map((f) => cleanPath(f.path)).filter((path) => SENSITIVE.test(path));
+        return touched.length ? { ask: true, text: `Abläufe oder Regeln im Repository ändern (${touched.join(', ')}): ${title}` } : {};
+      },
       run: proposeChange,
+    },
+    {
+      name: 'repo_merge',
+      permission: 'write',
+      description:
+        'Führt einen Pull Request zusammen, wenn die Tests grün sind und die Prüfung durch ist. Trio prüft das selbst und sagt, was noch fehlt. Geht es live, fragt Trio die Projektleitung mit einer Karte. Ruf es einfach auf, statt sie darum zu bitten.',
+      schema: { type: 'object', properties: { number: { type: 'integer' } }, required: ['number'] },
+      prepare: prepareMerge,
+      run: merge,
+    },
+    {
+      name: 'repo_release',
+      permission: 'write',
+      description: 'Öffnet den Pull Request, mit dem der Arbeitsstand (dev) live geht. Nur, wenn die Projektleitung das Ergebnis veröffentlicht haben will. Danach repo_merge.',
+      schema: { type: 'object', properties: { title: { type: 'string' }, description: { type: 'string', description: 'was sich für die Benutzer ändert' } }, required: ['title', 'description'] },
+      run: release,
     },
   ];
 }
@@ -279,6 +305,101 @@ async function proposeChange(args, ctx) {
   return `Pull Request #${pr.number} nach ${base}: ${pr.html_url} (${[...changes.keys()].join(', ')}). Ob die Tests grün sind, zeigt ci_status in ein paar Minuten.`;
 }
 
+/** Vor dem Zusammenführen: Ist alles erfüllt, und muss Florian zustimmen? */
+async function prepareMerge({ number }, ctx) {
+  const gh = client(ctx);
+  const pr = await gh.request('GET', `/pulls/${number}`);
+  if (pr.merged) throw new Error(`Pull Request #${number} ist schon zusammengeführt.`);
+  if (pr.state !== 'open' || pr.draft) throw new Error(`Pull Request #${number} ist ${pr.draft ? 'noch ein Entwurf' : 'geschlossen'}.`);
+  if (pr.mergeable === false) throw new Error(`Pull Request #${number} passt nicht mehr zu ${pr.base.ref} (Konflikt). Mach die Änderung in einem neuen Branch auf dem aktuellen Stand noch einmal.`);
+  const repo = await gh.request('GET', '');
+  const live = pr.base.ref === repo.default_branch;
+  const here = pr.head.repo?.full_name === repo.full_name;
+  const byAgent = here && Object.keys(AGENTS).some((id) => pr.head.ref.startsWith(`${id}/`));
+  const release = here && live && pr.head.ref === (await gh.workBranch());
+
+  const review = byAgent ? ctx.reviewOf(number) : 'nicht nötig';
+  if (review === 'fehlt') {
+    ctx.changed?.(number);
+    throw new Error('Eine zweite KI muss den Pull Request erst prüfen. Das passiert automatisch nach deiner Antwort, danach bist du wieder dran. Beende jetzt deine Antwort.');
+  }
+  const tests = await checkRuns(gh, pr.head.sha);
+  if (tests.state === 'läuft') throw new Error(`Die Tests laufen noch. Warte mit job_update (status warten, minutes 30, pull_request ${number}).`);
+  if (tests.state === 'rot') throw new Error(`Die Tests sind rot: ${tests.failed.join(', ')}. Ursache mit ci_status (number ${number}) ansehen und beheben. Mit roten Tests wird nicht zusammengeführt.`);
+
+  const notes = [tests.state === 'keine' ? 'Für diesen Stand gibt es keine Tests.' : 'Tests grün.', review === 'gescheitert' && 'Die Prüfung durch eine zweite KI hat nicht geklappt.'];
+  return {
+    live,
+    sha: pr.head.sha,
+    ask: !(byAgent || release) || review === 'gescheitert',
+    text: `${live ? 'Live stellen' : 'Zusammenführen'}: „${pr.title}“ (PR #${number}, ${pr.head.ref} → ${pr.base.ref}). ${notes.filter(Boolean).join(' ')}`,
+    details: `${pr.html_url}\n${pr.changed_files} Datei(en), +${pr.additions}/−${pr.deletions}\n\n${pr.body || ''}`,
+  };
+}
+
+async function merge({ number }, ctx) {
+  const gh = client(ctx);
+  const { sha, live } = ctx.plan;
+  let done;
+  // Manche Repositorys erlauben nur eine Art. sha: Nur genau der geprüfte Stand wird zusammengeführt.
+  for (const method of ['merge', 'squash', 'rebase']) {
+    try {
+      done = await gh.request('PUT', `/pulls/${number}/merge`, { sha, merge_method: method });
+      break;
+    } catch (error) {
+      if (method === 'rebase' || !/GitHub 405/.test(error.message) || !/not allowed/i.test(error.message)) throw error;
+    }
+  }
+  if (!done.merged) throw new Error(`GitHub hat nicht zusammengeführt: ${done.message || 'unbekannter Grund'}`);
+  ctx.merged?.(number);
+  ctx.note(`${live ? '🚀' : '✅'} PR #${number} ist ${live ? 'live' : 'im Arbeitsstand'} (zusammengeführt von ${ctx.agentName}).`);
+  return live ? 'Zusammengeführt. Sieh nach, ob die Veröffentlichung wirklich geklappt hat, bevor du „live“ meldest.' : 'Zusammengeführt.';
+}
+
+async function release({ title, description }, ctx) {
+  const gh = client(ctx);
+  const work = await gh.workBranch();
+  const { default_branch: main } = await gh.request('GET', '');
+  if (work === main) return `Dieses Repository hat keinen eigenen Arbeitsstand. Pull Requests gehen direkt nach ${main}, live geht es mit repo_merge.`;
+  const { ahead_by: ahead } = await gh.request('GET', `/compare/${encodePath(main)}...${encodePath(work)}`);
+  if (!ahead) return `Nichts zu tun: ${main} hat schon alles aus ${work}.`;
+  const [owner] = ctx.github.repo.split('/');
+  const open = await gh.request('GET', `/pulls?state=open&base=${encodeURIComponent(main)}&head=${encodeURIComponent(`${owner}:${work}`)}`);
+  const pr = open[0] || (await gh.request('POST', '/pulls', { title, head: work, base: main, body: `${description}\n\n— ${ctx.agentName} über Trio` }));
+  if (!open[0]) ctx.note(`🔀 ${ctx.agentName} hat PR #${pr.number} geöffnet, mit dem ${work} live geht: ${title}\n${pr.html_url}`);
+  return `Pull Request #${pr.number} (${work} → ${main}): ${pr.html_url}. Sind die Tests grün, stellst du ihn mit repo_merge live.`;
+}
+
+/** Stand der Tests zu einem Commit: 'läuft' | 'grün' | 'rot' | 'keine'. Je Ablauf zählt nur der neueste Lauf. */
+async function checkRuns(gh, sha) {
+  let runs;
+  try {
+    runs = (await gh.request('GET', `/actions/runs?head_sha=${sha}&per_page=50`)).workflow_runs || [];
+  } catch (error) {
+    throw new Error(`Teststand nicht lesbar (${error.message}). ${ACTIONS_HINT}`);
+  }
+  if (!runs.length) {
+    const { commit } = await gh.request('GET', `/commits/${sha}`);
+    return { state: Date.now() - Date.parse(commit.committer.date) < TESTS_APPEAR_MS ? 'läuft' : 'keine' };
+  }
+  const newest = new Map();
+  for (const run of runs) {
+    const key = `${run.workflow_id} ${run.event}`;
+    if (!(newest.get(key)?.run_number > run.run_number)) newest.set(key, run);
+  }
+  const all = [...newest.values()];
+  if (all.some((r) => r.status !== 'completed')) return { state: 'läuft' };
+  const failed = all.filter((r) => !['success', 'neutral', 'skipped'].includes(r.conclusion)).map((r) => r.name);
+  return failed.length ? { state: 'rot', failed } : { state: 'grün' };
+}
+
+/** Für den Wecker: Laufen die Tests eines Pull Requests noch? */
+export async function testsRunning({ github, fetchImpl }, number) {
+  const gh = client({ github, fetchImpl });
+  const pr = await gh.request('GET', `/pulls/${number}`);
+  return pr.state === 'open' && (await checkRuns(gh, pr.head.sha)).state === 'läuft';
+}
+
 /** Ersetzt genaue Textstellen. Jede muss genau einmal vorkommen, sonst passiert nichts. */
 export function applyEdits(source, edits) {
   const crlf = source.includes('\r\n') && !/(^|[^\r])\n/.test(source);
@@ -320,7 +441,7 @@ export async function loadRepoContext({ github, fetchImpl }) {
 /** Vorhandenes Repository prüfen → richtiger Name (Groß-/Kleinschreibung). */
 export async function findRepo(ctx, repo) {
   const found = await client(ctx, { repo }).request('GET', '', undefined, true);
-  if (!found) throw new Error(`Das Repository ${repo} gibt es nicht oder der GitHub-Token darf es nicht sehen.`);
+  if (!found) throw new Error(`Das Repository ${repo} gibt es nicht oder Trio darf es nicht sehen. Zugang: connect_request (service github).`);
   return found.full_name;
 }
 
@@ -332,7 +453,7 @@ export async function createRepo(ctx, name, description) {
     return repo.full_name;
   } catch (error) {
     if (!/GitHub 40[34]/.test(error.message)) throw error;
-    throw new Error(`Der GitHub-Token darf keine Repositorys anlegen (${error.message}). Die Projektleitung kann es selbst anlegen: https://github.com/new – danach mit repo verknüpfen.`);
+    throw new Error(`Trio darf keine Repositorys anlegen (${error.message}). Die Projektleitung kann es selbst anlegen: https://github.com/new – danach mit repo verknüpfen.`);
   }
 }
 
@@ -350,7 +471,7 @@ async function jobLog(gh, id) {
 
 /** @param {string|null} [o.repo]  besitzer/name; ohne Angabe das Repository des Projekts, null = Konto-Ebene */
 function client(ctx, { repo: wanted, timeoutMs = 30_000 } = {}) {
-  if (!ctx.github?.token) throw new Error('GitHub ist nicht verbunden (Einstellungen → Projekte → GitHub).');
+  if (!ctx.github?.token) throw new Error('GitHub ist nicht verbunden. Fordere den Zugang mit connect_request (service github) an.');
   const { token } = ctx.github;
   const repo = wanted === null ? null : cleanRepo(wanted) || ctx.github.repo;
   if (wanted !== null && !repo) throw new Error('Zu diesem Chat gehört kein Repository. Gib repo an (besitzer/name, siehe github_repos).');
@@ -371,7 +492,8 @@ function client(ctx, { repo: wanted, timeoutMs = 30_000 } = {}) {
     } catch {
       // kein JSON
     }
-    throw new Error(`GitHub ${response.status}: ${String(message).slice(0, 200)}`);
+    const access = [401, 403].includes(response.status) && !/rate limit/i.test(message) ? ' – Zugang oder Rechte fehlen, anfordern mit connect_request (service github).' : '';
+    throw new Error(`GitHub ${response.status}: ${String(message).slice(0, 200)}${access}`);
   }
 
   async function request(method, path, body, allowNotFound = false) {
