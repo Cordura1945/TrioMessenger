@@ -67,6 +67,7 @@ await page.click('#contextSheet [data-close]');
 
 // Freigabe-Politik: Aufgaben sollen hier einmal nachfragen
 await tab('ablauf');
+await page.click('[data-agent-more="freigaben"] summary');
 await page.selectOption('[data-approval="tasks"]', 'ask');
 await page.waitForTimeout(300);
 await page.locator('[data-approval="tasks"]').scrollIntoViewIfNeeded();
@@ -222,6 +223,46 @@ await page.click('#settingsSheet [data-close]');
 page.once('dialog', (d) => d.accept());
 await page.click('#jobStop');
 await page.waitForSelector('#jobBar', { state: 'hidden' });
+// Gemeinsames Browserfenster mit echtem Chromium dahinter
+await page.click('#quickBtn');
+if (await page.locator('[data-browser]').count()) {
+  await page.click('[data-browser]');
+  await page.waitForFunction(() => document.getElementById('browserState').textContent.startsWith('Bereit'));
+  await page.screenshot({ path: `${out}/22_browser_leer.png` });
+  await page.click('#browserSheet [data-close]');
+  await showNow('hilfe');
+  await page.waitForSelector('[data-handoff]', { timeout: 15000 });
+  await page.screenshot({ path: `${out}/23_browser_karte.png` });
+  await page.click('[data-handoff]');
+  await page.waitForSelector('#browserView:not([hidden])');
+  await page.waitForTimeout(600);
+  const tapAt = async (x, y) => { const b = await page.locator('#browserView').boundingBox(); const k = b.width / 390; await page.mouse.click(b.x + x * k, b.y + y * k); };
+  await tapAt(190, 240); // E-Mail
+  await page.waitForFunction(() => document.getElementById('browserText').placeholder === 'Hier schreiben');
+  await page.fill('#browserText', 'Florian');
+  await page.click('#browserType');
+  await tapAt(190, 298); // Passwort
+  await page.waitForFunction(() => document.getElementById('browserText').type === 'password');
+  await page.fill('#browserText', 'geheim');
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: `${out}/24_browser_steuern.png` });
+  await page.click('#browserType');
+  await tapAt(190, 356); // Anmelden
+  await page.waitForTimeout(900);
+  await page.screenshot({ path: `${out}/25_browser_angemeldet.png` });
+  await page.click('#browserRelease');
+  await page.waitForFunction(() => document.getElementById('browserRelease').hidden);
+  await page.click('#browserSheet [data-close]');
+  await page.waitForSelector('#browserBar:not([hidden])');
+  await page.screenshot({ path: `${out}/26_browser_leiste.png` });
+}
+await showNow('routine');
+await page.click('#openSettings');
+await tab('ablauf');
+await page.locator('#rightsLevel').scrollIntoViewIfNeeded();
+await page.waitForTimeout(300);
+await page.screenshot({ path: `${out}/27_rechte.png` });
+await page.click('#settingsSheet [data-close]');
 const side = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
 await side.setContent(start);
 await side.screenshot({ path: `${out}/21_github_seite.png` });

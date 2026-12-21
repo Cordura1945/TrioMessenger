@@ -3,6 +3,7 @@
 import { iconPng, fontWoff } from '../src/icon.js';
 import { UI_HTML } from '../src/ui.generated.js';
 import { newJob } from '../src/jobs.js';
+import { CHROME, selfSigned, startChrome } from './chrome.js';
 import { anthropicStream, makeRoom, mockFetch, openaiStream, responsesStream } from './harness.js';
 
 const port = Number(process.argv[2] || 8787);
@@ -27,7 +28,16 @@ const fetchImpl = mockFetch({
   xai: repeat(() => responsesStream({ delayMs: d, text: 'Drei Motive sind okay, aber der Glitzerschweif sollte bei „Bewegung reduzieren“ ruhig bleiben. Sonst passt es.' })),
 });
 
-const { room, connect } = makeRoom({ fetchImpl });
+// Gemeinsames Browserfenster: echtes Chromium, falls eines da ist. Alle Adressen zeigen auf eine Beispielseite.
+const PAGE = `<!doctype html><meta name="viewport" content="width=device-width"><title>Sternenladen</title><style>body{font:17px system-ui;margin:0;background:#fffaf0;color:#223}header{background:#223a7a;color:#fff;padding:22px 18px;font-size:22px;font-weight:700}main{padding:18px}button,input{font:inherit;padding:12px;border-radius:10px;border:1px solid #99a;width:100%;box-sizing:border-box;margin:6px 0}button{background:#f2b632;border:0;font-weight:600}</style><header>🌙 Sternenladen</header><main><h1>Mondlampe</h1><p>Leuchtet sanft beim Einschlafen.</p><input id="mail" placeholder="E-Mail"><input type="password" placeholder="Passwort"><button onclick="document.querySelector('h1').textContent='Willkommen, '+document.getElementById('mail').value">Anmelden</button><div style="height:900px"></div><p>Ende der Seite</p></main>`;
+let BROWSER;
+if (CHROME) {
+  const site = Bun.serve({ port: 0, tls: selfSigned('beispiel'), fetch: () => new Response(PAGE, { headers: { 'content-type': 'text/html; charset=utf-8' } }) });
+  const chrome = await startChrome({ mapTo: site.port });
+  BROWSER = chrome.binding();
+  for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { chrome.stop(); process.exit(0); });
+}
+const { room, connect } = makeRoom({ fetchImpl, env: { BROWSER } });
 room.setKey('origin', `http://localhost:${port}`);
 const sockets = new Map();
 
@@ -68,6 +78,8 @@ Bun.serve({
     if (show === 'fremd') room.connections.begin({ service: 'https://mcp.beispiel.com/mcp', reason: 'Wetterdaten', chatId: 1, agentId: 'grok' });
     if (show === 'verbunden') room.connections.store.set('connection:gitlab', { id: 'gitlab', label: 'GitLab', host: 'gitlab.com', since: Date.now(), tokens: {} });
     if (show === 'auftrag') room.saveJob(1, { ...newJob({ goal: 'Sternen-Button in der App, getestet und im Arbeitsstand', agentId: 'claude' }), state: 'wartet', pr: 12, steps: 6, spent: 0.42, wakeAt: Date.now() + 9e5, until: Date.now() + 9e5 });
+    if (show === 'hilfe') room.browser.open(1, 'claude', 'https://laden.example.com/').then(() => room.browser.handoff(1, 'claude', 'Bitte einmal anmelden')).catch(() => {});
+    if (show === 'routine') room.addRoutine(1, { text: 'Prüf, ob die App läuft, und repariere sie, wenn nicht', at: '08:00' }, 'claude');
     return new Response('ok');
   },
 });

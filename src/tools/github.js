@@ -230,7 +230,7 @@ export function githubTools() {
     {
       name: 'repo_release',
       permission: 'write',
-      description: 'Öffnet den Pull Request, mit dem der Arbeitsstand (dev) live geht. Nur, wenn die Projektleitung das Ergebnis veröffentlicht haben will. Danach repo_merge.',
+      description: 'Öffnet den Pull Request, mit dem der Arbeitsstand (dev) live geht. Danach repo_merge. Nicht, wenn die Projektleitung vorher selbst testen will.',
       schema: { type: 'object', properties: { title: { type: 'string' }, description: { type: 'string', description: 'was sich für die Benutzer ändert' } }, required: ['title', 'description'] },
       run: release,
     },
@@ -331,7 +331,7 @@ async function prepareMerge({ number }, ctx) {
   return {
     live,
     sha: pr.head.sha,
-    ask: !(byAgent || release) || review === 'gescheitert',
+    ask: !(byAgent || release) || review === 'gescheitert' || (live && tests.state === 'keine'),
     text: `${live ? 'Live stellen' : 'Zusammenführen'}: „${pr.title}“ (PR #${number}, ${pr.head.ref} → ${pr.base.ref}). ${notes.filter(Boolean).join(' ')}`,
     details: `${pr.html_url}\n${pr.changed_files} Datei(en), +${pr.additions}/−${pr.deletions}\n\n${pr.body || ''}`,
   };
@@ -361,13 +361,13 @@ async function release({ title, description }, ctx) {
   const work = await gh.workBranch();
   const { default_branch: main } = await gh.request('GET', '');
   if (work === main) return `Dieses Repository hat keinen eigenen Arbeitsstand. Pull Requests gehen direkt nach ${main}, live geht es mit repo_merge.`;
-  const { ahead_by: ahead } = await gh.request('GET', `/compare/${encodePath(main)}...${encodePath(work)}`);
+  const { ahead_by: ahead, commits = [] } = await gh.request('GET', `/compare/${encodePath(main)}...${encodePath(work)}`);
   if (!ahead) return `Nichts zu tun: ${main} hat schon alles aus ${work}.`;
   const [owner] = ctx.github.repo.split('/');
   const open = await gh.request('GET', `/pulls?state=open&base=${encodeURIComponent(main)}&head=${encodeURIComponent(`${owner}:${work}`)}`);
   const pr = open[0] || (await gh.request('POST', '/pulls', { title, head: work, base: main, body: `${description}\n\n— ${ctx.agentName} über Trio` }));
   if (!open[0]) ctx.note(`🔀 ${ctx.agentName} hat PR #${pr.number} geöffnet, mit dem ${work} live geht: ${title}\n${pr.html_url}`);
-  return `Pull Request #${pr.number} (${work} → ${main}): ${pr.html_url}. Sind die Tests grün, stellst du ihn mit repo_merge live.`;
+  return `Pull Request #${pr.number} (${work} → ${main}): ${pr.html_url}. Sind die Tests grün, stellst du ihn mit repo_merge live.${commits.length ? `\nDamit geht alles live, was seit dem letzten Mal dazukam (nenn der Projektleitung, was nicht zu deinem Auftrag gehört):\n${commits.slice(-30).map((c) => `- ${c.commit.message.split('\n')[0]}`).join('\n')}` : ''}`;
 }
 
 /** Stand der Tests zu einem Commit: 'läuft' | 'grün' | 'rot' | 'keine'. Je Ablauf zählt nur der neueste Lauf. */
@@ -391,6 +391,14 @@ async function checkRuns(gh, sha) {
   if (all.some((r) => r.status !== 'completed')) return { state: 'läuft' };
   const failed = all.filter((r) => !['success', 'neutral', 'skipped'].includes(r.conclusion)).map((r) => r.name);
   return failed.length ? { state: 'rot', failed } : { state: 'grün' };
+}
+
+/** Für den Wächter: Stand der Tests auf dem Arbeitsstand. */
+export async function workBranchTests({ github, fetchImpl }) {
+  const gh = client({ github, fetchImpl });
+  const branch = await gh.workBranch();
+  const { sha } = (await gh.request('GET', `/git/ref/heads/${encodePath(branch)}`)).object;
+  return { branch, sha, ...(await checkRuns(gh, sha)) };
 }
 
 /** Für den Wecker: Laufen die Tests eines Pull Requests noch? */

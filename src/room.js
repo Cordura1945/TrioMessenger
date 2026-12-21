@@ -13,6 +13,7 @@ import { PROVIDER_INFO, createDefaultRegistry } from './ai/registry.js';
 import { CREDENTIAL_NAMES, CredentialStore } from './auth/credentials.js';
 import { GROK_CREDENTIAL, pollGrokDeviceLogin, startGrokDeviceLogin } from './auth/grok-session.js';
 import { CHATGPT_CREDENTIAL, CHATGPT_REDIRECT_URI, ChatGPTPlanAuthProvider, finishChatGPTLogin, revokeChatGPTSession, startChatGPTLogin } from './auth/openai-oauth.js';
+import { SharedBrowser } from './browser.js';
 import { Connections, SERVICES } from './connections.js';
 import { createGuardedClient } from './extensions/provider-approval.js';
 import { createToolHub } from './extensions/tool-hub.js';
@@ -22,11 +23,13 @@ import { JOB, afterTurns, jobTools, newJob, resumed } from './jobs.js';
 import { MAX_PREVIEW_BYTES, mediaKind, prepareMedia } from './extensions/media.js';
 import { PASS_TOKEN, buildSystemPrompt, buildTranscript, cleanReply } from './prompt.js';
 import { PROJECT_LIMITS, ProjectStore } from './projects.js';
+import { cleanRoutine, describeRoutine, nextTime, ROUTINE, routineTools } from './routines.js';
 import { DEFAULT_APPROVALS, LIMITS, MIGRATIONS, applyPatch, tooLong, withDefaults } from './settings.js';
 import { followUps, openingTurns, pickReviewer, takeBatch } from './team.js';
 import { equalStrings, hashPassword, randomToken, sha256Hex, verifyPassword } from './security.js';
+import { browserTools } from './tools/browser.js';
 import { fileTools } from './tools/files.js';
-import { createRepo, findRepo, githubTools, loadRepoContext, testsRunning } from './tools/github.js';
+import { createRepo, findRepo, githubTools, loadRepoContext, testsRunning, workBranchTests } from './tools/github.js';
 import { MEMORY_LIMITS, memoryTools } from './tools/memory.js';
 import { projectTools } from './tools/projects.js';
 import { serviceTools } from './tools/services.js';
@@ -39,8 +42,8 @@ const HISTORY_FOR_CLIENTS = 300;
 const HISTORY_FOR_AGENTS = 120;
 export const MAX_CHATS = 10;
 const MAX_TOOL_ROUNDS = 12;
-/** Wer Code schreibt, muss erst suchen und lesen: mehr Runden und genug Platz für die Änderung. */
-const MAX_TOOL_ROUNDS_WRITER = 24;
+/** Code schreiben und im Browser arbeiten braucht viele kleine Schritte. */
+const MAX_TOOL_ROUNDS_LONG = 24;
 const MIN_TOKENS_WRITER = 32_000;
 /** Kurze Ansagen zwischen zwei Werkzeug-Runden („Ich schaue nach …“) gehören zu den Schritten, nicht in die Antwort. */
 const MAX_ASIDE = 200;
@@ -129,6 +132,15 @@ export class Room extends DurableObject {
       http: () => this.http,
       origin: () => this.getKey('origin'),
       changed: (what, data) => this.onConnection(what, data),
+    });
+    this.browser = new SharedBrowser({
+      binding: env.BROWSER,
+      session: { get: () => this.getKey('browser:session'), set: (id) => this.setKey('browser:session', id) },
+      changed: () => {
+        this.broadcast({ type: 'browser', tabs: this.browser.list() });
+        this.#syncWatchers();
+      },
+      frame: (chatId, jpeg) => this.#sendFrame(chatId, jpeg),
     });
     this.accessWaiters = new Map(); // Anfrage → KIs, die in ihrer Antwort darauf warten
     this.registry = createDefaultRegistry({ chatgptOAuth: env.TRIO_CHATGPT_OAUTH !== '0' });
@@ -220,9 +232,25 @@ export class Room extends DurableObject {
     } catch {
       // bereits geschlossen
     }
+    this.#syncWatchers(ws);
   }
 
-  async webSocketError() {}
+  async webSocketError(ws) {
+    this.#syncWatchers(ws);
+  }
+
+  /** Live-Bilder laufen nur, solange jemand zusieht. */
+  #syncWatchers(gone) {
+    const watched = new Set(this.ctx.getWebSockets().filter((ws) => ws !== gone).map((ws) => ws.deserializeAttachment()?.watch));
+    for (const { chatId } of this.browser.list()) this.browser.watch(chatId, watched.has(chatId)).catch(() => {});
+  }
+
+  #sendFrame(chatId, jpeg) {
+    for (const ws of this.ctx.getWebSockets()) {
+      const { auth, watch } = ws.deserializeAttachment() || {};
+      if (auth === true && watch === chatId) this.send(ws, { type: 'browser_frame', chatId, jpeg });
+    }
+  }
 
   // ---------------------------------------------------------------- Anmeldung
 
@@ -305,6 +333,7 @@ export class Room extends DurableObject {
       approvals: [...this.approvals.values()].map((a) => a.card),
       ...this.connectionsPayload(),
       jobs: this.listJobs(),
+      browserTabs: this.browser.list(),
       grokLogin: (() => {
         const p = this.getKey('login:grok');
         return p && Date.now() < p.expiresAt ? { step: 'pending', ...(p.show || {}), interval: p.interval } : null;
@@ -448,6 +477,8 @@ export class Room extends DurableObject {
         const id = Number(msg.chatId);
         if (this.listChats().length <= 1 || !this.chat(id)) return this.send(ws, { type: 'error', text: 'Der letzte Chat bleibt.' });
         this.stop(id);
+        this.browser.close(id).catch(() => {});
+        for (const routine of this.listRoutines()) if (routine.chatId === id) this.removeRoutine(routine.id, true);
         for (const { id: request, chatId } of this.connections.pending()) if (chatId === id) this.connections.cancel(request);
         this.sql.exec('DELETE FROM messages WHERE chat_id = ?', id);
         this.sql.exec('DELETE FROM tasks WHERE chat_id = ?', id);
@@ -521,6 +552,20 @@ export class Room extends DurableObject {
         if (pending) pending.finish(msg.allow === true);
         return undefined;
       }
+      case 'browser_show':
+        return this.browser.show(this.validChatId(msg.chatId));
+      case 'browser_watch':
+        ws.serializeAttachment({ ...ws.deserializeAttachment(), watch: msg.chatId == null ? null : this.validChatId(msg.chatId) });
+        return this.#syncWatchers();
+      case 'browser_input': {
+        const result = await this.browser.input(this.validChatId(msg.chatId), msg);
+        return result && this.send(ws, { type: 'browser_field', field: result.field });
+      }
+      case 'browser_close':
+        return this.browser.close(this.validChatId(msg.chatId));
+      case 'routine_delete':
+        this.removeRoutine(Number(msg.id));
+        return undefined;
       case 'connect_start':
         this.connections.begin({ service: msg.service });
         return undefined;
@@ -686,6 +731,15 @@ export class Room extends DurableObject {
         console.error('Auftrag nicht geweckt', error);
       }
     }
+    for (const routine of this.listRoutines()) {
+      if (Date.now() < routine.nextAt) continue;
+      try {
+        await this.#runRoutine(routine);
+      } catch (error) {
+        console.error('Routine nicht ausgeführt', error);
+        this.#saveRoutine({ ...routine, nextAt: Date.now() + ROUTINE.retryMinutes * 60_000 });
+      }
+    }
     this.#setAlarm();
   }
 
@@ -694,6 +748,7 @@ export class Room extends DurableObject {
     const grok = this.getKey('login:grok');
     const times = this.listJobs().filter((job) => ['läuft', 'wartet'].includes(job.state)).map((job) => job.wakeAt);
     if (grok) times.push((grok.lastPoll || Date.now()) + Math.max(5, grok.interval) * 1000);
+    times.push(...this.listRoutines().map((routine) => routine.nextAt));
     if (times.length) this.ctx.storage.setAlarm?.(Math.max(Date.now() + 1000, Math.min(...times)))?.catch?.(() => {});
   }
 
@@ -877,7 +932,7 @@ export class Room extends DurableObject {
   }
 
   runFor(chatId) {
-    if (!this.runs.has(chatId)) this.runs.set(chatId, { queue: [], running: false, abort: null, stopRequested: false, turns: 0, typing: [], reviewed: new Set(), grants: new Set() });
+    if (!this.runs.has(chatId)) this.runs.set(chatId, { queue: [], running: false, abort: null, stopRequested: false, turns: 0, typing: [], reviewed: new Set(), grants: new Set(), foreign: false });
     return this.runs.get(chatId);
   }
 
@@ -908,6 +963,7 @@ export class Room extends DurableObject {
     run.turns = 0;
     run.reviewed.clear();
     run.grants.clear();
+    run.foreign = false;
     const job = this.job(chatId);
     if (job) this.saveJob(chatId, resumed(job));
     this.startRun(chatId);
@@ -1040,7 +1096,7 @@ export class Room extends DurableObject {
   startJob(chatId, { agentId, goal }) {
     const asked = this.sql.exec("SELECT text FROM messages WHERE chat_id = ? AND author = 'mensch' ORDER BY id DESC LIMIT 1", chatId).toArray()[0]?.text || '';
     const old = this.job(chatId);
-    this.saveJob(chatId, { ...(old ? { ...resumed(old), agentId, state: 'läuft', pr: null, wakeAt: Date.now() + JOB.watchMs } : newJob({ goal: '', agentId })), goal: (goal || asked || 'Auftrag aus dem Chat').trim().slice(0, JOB.goal) });
+    this.saveJob(chatId, { ...(old ? { ...resumed(old), agentId, state: 'läuft', pr: null, wakeAt: Date.now() + JOB.watchMs } : newJob({ goal: '', agentId, foreign: this.runFor(chatId).foreign })), goal: (goal || asked || 'Auftrag aus dem Chat').trim().slice(0, JOB.goal) });
     this.addEvent(`🎯 ${old ? 'Auftrag geändert' : 'Auftrag'}: ${this.job(chatId).goal}`, 'event', chatId);
   }
 
@@ -1050,6 +1106,8 @@ export class Room extends DurableObject {
     if (!job) return 'Es läuft kein Auftrag. Beginn einen mit job_start, wenn es noch etwas zu tun gibt.';
     const next = { ...job, note: note.trim().slice(0, JOB.note), pr: null };
     if (status === 'fertig') {
+      const open = this.sql.exec("SELECT id, title FROM tasks WHERE chat_id = ? AND created >= ? AND assignee != 'mensch' AND status != 'erledigt'", chatId, job.since).toArray();
+      if (open.length) return `Noch nicht fertig, auf dem Board steht aus diesem Auftrag noch: ${open.map((t) => `#${t.id} ${t.title}`).join(', ')}. Erledige es, oder setz es mit task_update auf erledigt, wenn es das schon ist.`;
       this.saveJob(chatId, null);
       const cost = job.spent ? `, ca. ${job.spent.toLocaleString('de-DE', { style: 'currency', currency: 'USD' })}` : '';
       this.addEvent(`🏁 Auftrag erledigt (${job.steps + 1} Schritte${cost}): ${next.note}`, 'event', chatId);
@@ -1101,6 +1159,80 @@ export class Room extends DurableObject {
     }
     this.saveJob(chatId, { ...this.job(chatId), state: 'läuft', pr: null, wakeAt: Date.now() + JOB.watchMs });
     this.startRun(chatId);
+  }
+
+  // ---------------------------------------------------------------- Routinen (siehe routines.js)
+
+  listRoutines() {
+    return this.getKey('routines') || [];
+  }
+
+  #saveRoutines(list) {
+    this.setKey('routines', list);
+    this.broadcast({ type: 'routines', routines: this.routinesForApp() });
+    this.#setAlarm();
+  }
+
+  #saveRoutine(routine) {
+    this.#saveRoutines(this.listRoutines().map((r) => (r.id === routine.id ? routine : r)));
+  }
+
+  routinesForApp() {
+    return this.listRoutines().map((r) => ({ id: r.id, chatId: r.chatId, chatName: this.chat(r.chatId)?.name || '', text: r.text, when: describeRoutine(r), nextAt: r.nextAt }));
+  }
+
+  addRoutine(chatId, args, agentId) {
+    const routine = cleanRoutine(args);
+    const list = this.listRoutines();
+    if (list.length >= ROUTINE.count) throw new Error(`Höchstens ${ROUTINE.count} Routinen. Beende erst eine.`);
+    if (routine.kind === 'tests') {
+      if (!this.projectOf(chatId)?.repo) throw new Error('Zu diesem Chat gehört kein Repository.');
+      if (list.some((r) => r.kind === 'tests' && r.chatId === chatId)) return 'Den Wächter gibt es hier schon.';
+    }
+    const id = Math.max(0, ...list.map((r) => r.id)) + 1;
+    this.#saveRoutines([...list, { ...routine, id, chatId, nextAt: nextTime(routine) }]);
+    this.addEvent(`⏰ ${this.displayName(agentId)} hat eine Routine angelegt (${describeRoutine(routine)}): ${routine.text}`, 'event', chatId);
+    return `Routine R${id} läuft: ${describeRoutine(routine)}.`;
+  }
+
+  removeRoutine(id, quiet = false) {
+    const routine = this.listRoutines().find((r) => r.id === id);
+    if (!routine) return `R${id} gibt es nicht.`;
+    this.#saveRoutines(this.listRoutines().filter((r) => r.id !== id));
+    if (!quiet) this.addEvent(`⏰ Routine beendet: ${routine.text}`, 'event', routine.chatId);
+    return 'Beendet.';
+  }
+
+  /** Vom Wecker: Zeit für eine Routine. */
+  async #runRoutine(routine) {
+    const { chatId } = routine;
+    const settings = this.settings();
+    const next = { ...routine, nextAt: nextTime(routine) };
+    const busy = this.runFor(chatId).running || ['läuft', 'wartet'].includes(this.job(chatId)?.state);
+    if (busy) return this.#saveRoutine({ ...routine, nextAt: Date.now() + ROUTINE.retryMinutes * 60_000 });
+    const lead = leadAgent(this.chatMembers(chatId, settings), settings);
+    if (!settings.autonomy || !lead) return this.#saveRoutine(next);
+    let goal = routine.text;
+    if (routine.kind === 'tests') {
+      const github = await this.githubConfig(this.projectOf(chatId));
+      if (!github?.repo) return this.#saveRoutine(next);
+      const { state, sha, branch, failed } = await workBranchTests({ github, fetchImpl: this.fetchImpl });
+      if (state !== 'rot' || sha === routine.seen) return this.#saveRoutine(next);
+      next.seen = sha;
+      goal = `Die Tests auf ${branch} sind rot (${failed.join(', ')}). Finde die Ursache und behebe sie.`;
+    }
+    const spent = this.sql.exec('SELECT SUM(cost) AS cost FROM usage WHERE day = ?', new Date().toISOString().slice(0, 10)).toArray()[0]?.cost || 0;
+    if (spent >= settings.dayBudget) {
+      this.addEvent(`⏰ Routine ausgelassen: Heute sind schon ${spent.toLocaleString('de-DE', { maximumFractionDigits: 2 })} $ verbraucht. Ändern: Einstellungen → Ablauf.`, 'event', chatId);
+      return this.#saveRoutine(next);
+    }
+    this.#saveRoutine(next);
+    this.runFor(chatId).foreign = false;
+    this.runFor(chatId).grants.clear();
+    this.setKey(`job:${chatId}`, null); // ein angehaltener alter Auftrag macht Platz
+    this.addEvent(`⏰ Routine R${routine.id} beginnt.`, 'event', chatId);
+    this.startJob(chatId, { agentId: lead, goal });
+    return this.startRun(chatId);
   }
 
   #reviewKey(chatId, number) {
@@ -1279,14 +1411,15 @@ export class Room extends DurableObject {
     const repo = github?.repo ? await this.repoContext(github) : {};
     if (repo.branch) github.branches = { [github.repo]: repo.branch };
     const mayWrite = settings.agents[agentId].canWrite;
-    const all = [...taskTools(), ...memoryTools(), ...fileTools(), ...webTools(), ...projectTools(), ...jobTools(), ...serviceTools(), ...githubTools(), ...(client.generateImage ? veniceImageTools() : [])];
+    const all = [...taskTools(), ...memoryTools(), ...fileTools(), ...webTools(), ...projectTools(), ...jobTools(), ...routineTools(), ...serviceTools(), ...browserTools(), ...githubTools(), ...(client.generateImage ? veniceImageTools() : [])];
     // Was jemand nicht benutzen darf, sieht er gar nicht erst. Projekte legt nur die Leitung an.
     // (Ohne githubRepo blendet der Hub alles aus, was ins Repository schreibt.)
     const hasTool = (name, connected) => {
       if (/^(github_|repo_|ci_)/.test(name) && !connected) return false;
       if (name.startsWith('service_')) return this.connections.list().some((c) => c.id !== 'github');
+      if (name.startsWith('browser_')) return this.browser.available && settings.browser;
       if (['repo_propose_change', 'repo_merge', 'repo_release'].includes(name) && !mayWrite) return false;
-      if (['repo_merge', 'repo_release'].includes(name) || name.startsWith('job_')) return settings.autonomy && (mayWrite || agentId === lead);
+      if (['repo_merge', 'repo_release'].includes(name) || /^(job|routine)_/.test(name)) return settings.autonomy && (mayWrite || agentId === lead);
       return name !== 'project_set' || agentId === lead;
     };
     const policy = { currency: 'USD' };
@@ -1312,6 +1445,7 @@ export class Room extends DurableObject {
     const system = buildSystemPrompt({
       agentId, settings: this.promptSettings(settings), project, tasks: this.listTasks({ openOnly: true, chatId }), memory: this.listMemory(project), activeAgents, lead,
       hasGithub: Boolean(github), repo, capabilities: client.capabilities, teamCapabilities, services: this.connections.list().filter((c) => c.id !== 'github').map((c) => c.label), job: this.job(chatId),
+      browser: this.browser.available && settings.browser ? { state: this.browser.state(chatId) } : null, routines: this.listRoutines().filter((r) => r.chatId === chatId).map((r) => ({ id: r.id, text: r.text, when: describeRoutine(r) })),
     });
 
     const sees = seesImages(client);
@@ -1448,6 +1582,30 @@ export class Room extends DurableObject {
         this.repoInfo.clear();
       },
       reviewOf: (pr) => this.#reviewOf(chatId, pr, agentId, settings),
+      /** Ab jetzt könnte fremder Text mitreden (siehe services.js). */
+      sawForeign: () => {
+        run.foreign = true;
+        const job = this.job(chatId);
+        if (job && !job.foreign) this.setKey(`job:${chatId}`, { ...job, foreign: true });
+      },
+      browser: {
+        state: () => this.browser.state(chatId),
+        knows: (url) => this.browser.knows(chatId, url),
+        open: (url, view) => this.browser.open(chatId, agentId, url, { view, signal }),
+        read: (part) => this.browser.read(chatId, agentId, { part, signal }),
+        describe: (target) => this.browser.describe(chatId, agentId, target, signal),
+        act: (args, options) => this.browser.act(chatId, agentId, args, { ...options, signal }),
+        picture: () => this.browser.picture(chatId, agentId, signal),
+        handoff: async (reason) => {
+          const answer = this.browser.handoff(chatId, agentId, reason, signal);
+          this.addEvent(`🌐 ${agent.name} braucht dich im Browser: ${reason}`, 'event', chatId);
+          return answer;
+        },
+      },
+      routines: {
+        add: (args) => this.addRoutine(chatId, args, agentId),
+        remove: (id) => (this.listRoutines().some((r) => r.id === id && r.chatId === chatId) ? this.removeRoutine(id) : `R${id} gibt es in diesem Chat nicht.`),
+      },
       job: {
         start: (goal) => this.startJob(chatId, { agentId, goal }),
         update: (args) => this.updateJob(chatId, args),
@@ -1463,6 +1621,7 @@ export class Room extends DurableObject {
         tools: (service) => this.connections.tools(this.connections.resolve(service).id, signal),
         call: (service, tool, args) => this.connections.call(this.connections.resolve(service).id, tool, args, signal),
         // Ohne Auftrag gilt eine Erlaubnis bis zur nächsten Nachricht von Florian.
+        foreign: () => run.foreign || Boolean(this.job(chatId)?.foreign),
         granted: (id) => run.grants.has(id) || Boolean(this.job(chatId)?.grants.includes(id)),
         grant: (id) => {
           run.grants.add(id);
@@ -1490,7 +1649,7 @@ export class Room extends DurableObject {
       displayName: (id) => this.displayName(id),
     };
     const messages = [{ role: 'user', content: parts.length ? [{ type: 'text', text: transcript }, ...parts] : transcript }];
-    const maxRounds = mayWrite && github ? MAX_TOOL_ROUNDS_WRITER : MAX_TOOL_ROUNDS;
+    const maxRounds = (mayWrite && github) || this.browser.available ? MAX_TOOL_ROUNDS_LONG : MAX_TOOL_ROUNDS;
     const maxTokens = mayWrite && github ? Math.max(settings.maxTokens, MIN_TOKENS_WRITER) : settings.maxTokens;
     let state = this.agentState(agentId);
     const segments = [];
@@ -1805,6 +1964,8 @@ export class Room extends DurableObject {
       credentials: await this.credentials.describeAll(),
       usage: this.usageSummary(),
       fileUsage: this.files.usage(),
+      browserReady: this.browser.available,
+      routines: this.routinesForApp(),
       passwordFromSecret: Boolean(this.env.APP_PASSWORD),
     };
   }
@@ -1862,9 +2023,11 @@ export function approvalCategory(card, approvals = DEFAULT_APPROVALS, plan = {})
   if (card.name.startsWith('memory_')) return approvals.memory;
   if (plan.live) return approvals.live;
   if (card.name.startsWith('repo_') || card.name === 'project_set') return approvals.github;
-  if (card.name === 'service_call') return plan.read || plan.granted ? 'auto' : approvals.services;
+  if (card.name === 'service_call') return plan.read || plan.granted ? 'auto' : plan.foreign ? 'ask' : approvals.services;
+  if (card.name === 'browser_handoff') return 'auto'; // zeigt eine eigene Karte
+  if (card.name.startsWith('browser_')) return plan.read || plan.granted ? 'auto' : approvals.browser;
   // connect_request zeigt eine eigene Karte, Aufträge ändern nur den Ablauf im Chat.
-  if (card.name.startsWith('job_') || card.name === 'connect_request') return 'auto';
+  if (/^(job|routine)_/.test(card.name) || card.name === 'connect_request') return 'auto';
   return 'ask';
 }
 

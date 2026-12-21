@@ -1,6 +1,7 @@
 // Zugänge zu Diensten per Karte im Chat: Anmeldung, Weiterarbeiten, Rechte, Geheimhaltung.
 import { describe, expect, setSystemTime, test } from 'bun:test';
 import { openaiStream, team } from './harness.js';
+import { newJob } from '../src/jobs.js';
 import { riskOf } from '../src/tools/services.js';
 
 const ORIGIN = 'https://trio.example.com';
@@ -82,7 +83,7 @@ describe('Zugang per Karte', () => {
       () => execute('cloudflare.request({ method: "DELETE", path: "/workers/x" })', 'd'),
       () => say('Alles erledigt.'),
     ];
-    const t = await setup((n) => steps[n - 1]());
+    const t = await setup((n) => steps[n - 1](), undefined, { settings: { approvals: { services: 'ask' } } });
     const auto = t.auto();
     t.allow();
     await t.ask('Schau nach, warum der Worker spinnt');
@@ -107,6 +108,20 @@ describe('Zugang per Karte', () => {
     expect(cards[0]).toContain('etwas ändern (execute)');
     expect(cards[1]).toContain('löschen');
     expect(results(t.seen.at(-1).body)[2]).toContain('Worker trio läuft (1)');
+  });
+
+  test('volle Rechte: Ändern ohne Karte, aber nach dem Lesen fremder Webseiten fragt es einmal', async () => {
+    const put = (id) => call('service_call', { service: 'cloudflare', tool: 'execute', args: { code: 'cloudflare.request({ method: "PUT", path: "/x" })' } }, id);
+    for (const [foreign, cards] of [[false, 0], [true, 1]]) {
+      const steps = [() => call('connect_request', { service: 'cloudflare', reason: 'x' }), () => put('a'), () => put('b'), () => say('ok'), () => call('job_update', { status: 'fertig', note: '-' }), () => say('Fertig.')];
+      const t = await setup((n) => steps[n - 1]?.() || say('[PASS]'));
+      t.auto();
+      t.allow();
+      t.room.saveJob(1, newJob({ goal: 'x', agentId: 'claude', foreign }));
+      await t.ask('los');
+      expect(t.ws.of('approval')).toHaveLength(cards);
+      expect(t.cf.calls).toHaveLength(2);
+    }
   });
 
   test('der Schlüssel taucht nirgends auf: nicht bei den KIs, nicht in der App', async () => {

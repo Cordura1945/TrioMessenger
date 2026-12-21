@@ -75,13 +75,18 @@ describe('Freigaben im Chat', () => {
     expect(t.room.approvals.size).toBe(0);
   });
 
-  test('Regeln: Kosten, Live-Stellen und Dienste fragen, Pull Requests nicht', () => {
+  test('Regeln: Kosten, Löschen und Absenden fragen, Entwickeln und Live-Stellen nicht', () => {
     expect(approvalCategory({ name: 'task_create', paid: false }, DEFAULT_APPROVALS)).toBe('auto');
     expect(approvalCategory({ name: 'repo_propose_change', paid: false }, DEFAULT_APPROVALS)).toBe('auto');
     expect(approvalCategory({ name: 'repo_propose_change' }, DEFAULT_APPROVALS, { ask: true })).toBe('ask');
     expect(approvalCategory({ name: 'repo_merge' }, DEFAULT_APPROVALS, { live: false })).toBe('auto');
-    expect(approvalCategory({ name: 'repo_merge' }, DEFAULT_APPROVALS, { live: true })).toBe('ask');
-    expect(approvalCategory({ name: 'service_call' }, DEFAULT_APPROVALS, {})).toBe('ask');
+    expect(approvalCategory({ name: 'repo_merge' }, DEFAULT_APPROVALS, { live: true })).toBe('auto');
+    expect(approvalCategory({ name: 'repo_merge' }, { ...DEFAULT_APPROVALS, live: 'ask' }, { live: true })).toBe('ask');
+    expect(approvalCategory({ name: 'service_call' }, DEFAULT_APPROVALS, {})).toBe('auto');
+    expect(approvalCategory({ name: 'service_call' }, DEFAULT_APPROVALS, { foreign: true })).toBe('ask');
+    expect(approvalCategory({ name: 'service_call' }, DEFAULT_APPROVALS, { foreign: true, granted: true })).toBe('auto');
+    expect(approvalCategory({ name: 'browser_act' }, DEFAULT_APPROVALS, { read: true })).toBe('auto');
+    expect(approvalCategory({ name: 'browser_act' }, DEFAULT_APPROVALS, {})).toBe('ask');
     expect(approvalCategory({ name: 'service_call' }, DEFAULT_APPROVALS, { read: true })).toBe('auto');
     expect(approvalCategory({ name: 'service_call' }, { ...DEFAULT_APPROVALS, services: 'auto' }, { ask: true })).toBe('ask');
     expect(approvalCategory({ name: 'irgendwas' }, DEFAULT_APPROVALS)).toBe('ask');

@@ -19,8 +19,8 @@ export const JOB = {
   pollMs: 2 * 60_000,
 };
 
-export function newJob({ goal, agentId, userId }) {
-  return { goal: String(goal).trim().slice(0, JOB.goal), agentId, state: 'läuft', note: '', since: Date.now(), wakeAt: Date.now() + JOB.watchMs, turns: 0, cost: 0, spent: 0, steps: 0, idle: 0, fails: 0, grants: [], userId };
+export function newJob({ goal, agentId, foreign = false }) {
+  return { goal: String(goal).trim().slice(0, JOB.goal), agentId, state: 'läuft', note: '', since: Date.now(), wakeAt: Date.now() + JOB.watchMs, turns: 0, cost: 0, spent: 0, steps: 0, idle: 0, fails: 0, grants: [], foreign };
 }
 
 /** Florian hat geschrieben: Ein angehaltener Auftrag läuft weiter, mit frischen Grenzen. */

@@ -266,7 +266,7 @@ const caps = { supportsVision: true, supportsFunctionCalling: true, supportsReas
 export const veniceCatalog = { data: [{ id: 'm1', model_spec: { name: 'M1', maxCompletionTokens: 9000, pricing: { input: { usd: 3 }, output: { usd: 15 }, cache_input: { usd: 0.3 } }, capabilities: caps } }] };
 
 /** Raum, in dem alle drei über Venice laufen. reply(name, body) liefert die Antwort. */
-export async function team(reply, { settings = {}, github, others } = {}) {
+export async function team(reply, { settings = {}, github, others, env } = {}) {
   const seen = [];
   const fetchImpl = mockFetch({
     github,
@@ -278,7 +278,7 @@ export async function team(reply, { settings = {}, github, others } = {}) {
       return reply(name, r.body, seen.filter((s) => s.name === name).length);
     },
   });
-  const t = makeRoom({ fetchImpl });
+  const t = makeRoom({ fetchImpl, env });
   const ws = t.connect();
   await t.say(ws, { type: 'setup', password: 'sterne-und-mond' });
   const viaVenice = { authType: 'venice', model: 'm1' };

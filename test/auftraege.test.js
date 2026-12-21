@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
 import { openaiStream, team } from './harness.js';
 import { JOB, afterTurns, newJob, resumed } from '../src/jobs.js';
+import { cleanRoutine, describeRoutine, nextTime } from '../src/routines.js';
 import { MIGRATIONS } from '../src/settings.js';
 
 const json = (o, status = 200) => Response.json(o, { status });
@@ -154,17 +155,18 @@ describe('Zusammenführen', () => {
     expect(t.h.merged).toEqual([]);
   });
 
-  test('live nur mit Karte, und nur genau der geprüfte Stand', async () => {
-    const yes = await merge(hub(), { pr: { base: { ref: 'main' } }, allow: true });
+  test('auf Wunsch live nur mit Karte, und nur genau der geprüfte Stand', async () => {
+    const ask = { approvals: { live: 'ask' } };
+    const yes = await merge(hub(), { pr: { base: { ref: 'main' } }, allow: true, settings: ask });
     await yes.ask('los');
     expect(yes.cards()[0].text).toContain('Live stellen: „Neu“ (PR #7, claude/x → main). Tests grün.');
     expect(yes.h.merged).toEqual([7]);
-    const no = await merge(hub(), { pr: { base: { ref: 'main' } }, allow: false });
+    const no = await merge(hub(), { pr: { base: { ref: 'main' } }, allow: false, settings: ask });
     await no.ask('los');
     expect(no.h.merged).toEqual([]);
 
     const h = hub();
-    const moved = await merge(h, { pr: { base: { ref: 'main' } } });
+    const moved = await merge(h, { pr: { base: { ref: 'main' } }, settings: ask });
     moved.ws.onMessage((m) => {
       if (m.type !== 'approval') return;
       h.prs[0].head.sha = 'untergeschoben';
@@ -175,11 +177,15 @@ describe('Zusammenführen', () => {
     expect(results(moved.seen[1].body)[0]).toContain('Head branch was modified');
   });
 
-  test('live ohne Karte nur, wenn Florian das so eingestellt hat', async () => {
-    const t = await merge(hub(), { pr: { base: { ref: 'main' } }, settings: { approvals: { live: 'auto' } } });
+  test('live ohne Karte: mit grünen Tests ja, ganz ohne Tests fragt es', async () => {
+    const t = await merge(hub(), { pr: { base: { ref: 'main' } }, settings: {} });
     await t.ask('los');
     expect(t.cards()).toEqual([]);
     expect(t.h.merged).toEqual([7]);
+    const untested = await merge(Object.assign(hub({ tests: 'none' }), { age: 10 * MINUTE }), { pr: { base: { ref: 'main' } }, allow: false });
+    await untested.ask('los');
+    expect(untested.cards()[0].text).toContain('gibt es keine Tests');
+    expect(untested.h.merged).toEqual([]);
   });
 
   test('ungeprüft: erst sieht eine zweite KI drüber, dann geht es weiter', async () => {
@@ -210,12 +216,12 @@ describe('Zusammenführen', () => {
     expect(old.h.merged).toEqual([7]);
   });
 
-  test('dev geht mit repo_release und einer Karte live', async () => {
+  test('dev geht mit repo_release live', async () => {
     const h = hub();
-    const t = await room({ Claude: [() => call('repo_release', { title: 'Neue Version', description: 'Schöner' }), () => call('repo_merge', { number: 7 }), () => say('Live.')] }, h, {}, true);
+    const t = await room({ Claude: [() => call('repo_release', { title: 'Neue Version', description: 'Schöner' }), () => call('repo_merge', { number: 7 }), () => say('Live.')] }, h);
     await t.ask('veröffentlichen');
     expect(h.prs[0]).toMatchObject({ title: 'Neue Version', head: { ref: 'dev' }, base: { ref: 'main' } });
-    expect(t.cards().map((c) => c.name)).toEqual(['repo_merge']);
+    expect(t.cards()).toEqual([]);
     expect(h.merged).toEqual([7]);
   });
 
@@ -317,5 +323,78 @@ describe('Bremsen', () => {
     const saved = { approvals: { github: 'ask', tasks: 'ask' } };
     MIGRATIONS.selbststaendig(saved);
     expect(saved.approvals).toEqual({ github: 'auto', tasks: 'ask' });
+    const next = { jobTurns: 40, approvals: { live: 'ask', services: 'ask', paid: 'ask' } };
+    MIGRATIONS.volleRechte(next);
+    expect(next).toEqual({ jobTurns: 80, approvals: { live: 'auto', services: 'auto', paid: 'ask' } });
+  });
+});
+
+describe('Routinen', () => {
+  const berlin = (ts) => new Date(ts).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'short', timeStyle: 'short' });
+
+  test('Termine in deutscher Zeit, auch über die Zeitumstellung', () => {
+    const at = (iso, r) => berlin(nextTime(r, Date.parse(iso)));
+    expect(at('2026-12-21T05:00:00Z', { at: '08:00' })).toBe('21.12.26, 08:00');
+    expect(at('2026-12-21T07:00:00Z', { at: '08:00' })).toBe('22.12.26, 08:00');
+    expect(at('2026-12-21T23:30:00Z', { at: '00:15' })).toBe('23.12.26, 00:15');
+    expect(at('2026-12-23T12:00:00Z', { at: '08:00', days: [1] })).toBe('28.12.26, 08:00');
+    expect(at('2026-12-23T12:00:00Z', { at: '08:00', days: [7] })).toBe('27.12.26, 08:00');
+    expect(at('2027-03-27T12:00:00Z', { at: '08:00' })).toBe('28.03.27, 08:00');
+    expect(at('2027-10-30T12:00:00Z', { at: '08:00' })).toBe('31.10.27, 08:00');
+    expect(describeRoutine({ at: '08:00', days: [1, 5] })).toBe('Mo, Fr um 08:00 Uhr');
+    for (const bad of [{ text: 'x' }, { text: 'x', every_minutes: 5 }, { text: 'x', at: '8 Uhr' }, { at: '08:00' }, { text: 'x', at: '08:00', every_minutes: 60 }]) expect(() => cleanRoutine(bad)).toThrow();
+  });
+
+  test('anlegen, zur Zeit von selbst arbeiten, wieder beenden', async () => {
+    const t = await room({ Claude: [() => call('routine_set', { text: 'Prüf, ob die App läuft', every_minutes: 60 }), () => say('Mache ich.'), () => call('job_update', { status: 'fertig', note: 'läuft' }), () => say('Alles gut.'), () => call('routine_remove', { id: 1 }), () => say('Beendet.')] });
+    await t.ask('Prüf stündlich, ob die App läuft');
+    expect(t.room.ctx.storage.alarm).toBeLessThanOrEqual(Date.now() + 60 * MINUTE);
+    await t.later(30 * MINUTE);
+    expect(t.chat().at(-1).text).toBe('Mache ich.');
+    await t.later(31 * MINUTE);
+    expect(t.chat().at(-1).text).toBe('Alles gut.');
+    expect(t.events()).toContain('⏰ Routine R1 beginnt.');
+    expect(t.room.listRoutines()[0].nextAt).toBeGreaterThan(Date.now() + 50 * MINUTE);
+    await t.ask('Lass das wieder');
+    expect(t.room.listRoutines()).toEqual([]);
+  });
+
+  test('Wächter: grün kostet nichts, rot weckt einmal je Stand', async () => {
+    const h = hub();
+    const t = await room({}, h);
+    t.room.addRoutine(1, { watch_tests: true }, 'claude');
+    await t.later(21 * MINUTE);
+    expect(t.seen).toHaveLength(0);
+    h.tests = 'failure';
+    await t.later(21 * MINUTE);
+    expect(t.events()).toContain('🎯 Auftrag: Die Tests auf dev sind rot (Tests). Finde die Ursache und behebe sie.');
+    const n = t.seen.length;
+    expect(n).toBeGreaterThan(0);
+    await t.later(21 * MINUTE);
+    expect(t.seen).toHaveLength(n);
+  });
+
+  test('Tagesgrenze und laufender Auftrag gehen vor', async () => {
+    const t = await room({}, hub(), { dayBudget: 0 });
+    t.room.addRoutine(1, { text: 'x', every_minutes: 60 }, 'claude');
+    await t.later(61 * MINUTE);
+    expect(t.seen).toHaveLength(0);
+    expect(t.events().at(-1)).toContain('Routine ausgelassen');
+    const busy = await room({});
+    busy.room.addRoutine(1, { text: 'x', every_minutes: 60 }, 'claude');
+    busy.room.saveJob(1, { ...newJob({ goal: 'Wichtig', agentId: 'claude' }), state: 'wartet', wakeAt: Date.now() + 999 * MINUTE });
+    await busy.later(61 * MINUTE);
+    expect(busy.job().goal).toBe('Wichtig');
+    expect(busy.room.listRoutines()[0].nextAt).toBeLessThan(Date.now() + 11 * MINUTE);
+  });
+
+  test('„Fertig“ gilt erst, wenn die eigenen Aufgaben des Auftrags erledigt sind', async () => {
+    const done = (id) => () => call('job_update', { status: 'fertig', note: 'ok' }, id);
+    const t = await room({ Claude: [() => call('job_start', { goal: 'Ziel' }), () => call('task_create', { title: 'Teil eins', assignee: 'claude' }), done('a'), () => call('task_update', { id: 1, status: 'erledigt' }), done('b'), () => say('Fertig.')] });
+    await t.ask('los');
+    const all = results(t.seen.at(-1).body);
+    expect(all[2]).toContain('Noch nicht fertig, auf dem Board steht aus diesem Auftrag noch: #1 Teil eins');
+    expect(all[4]).toContain('abgeschlossen');
+    expect(t.job()).toBe(null);
   });
 });

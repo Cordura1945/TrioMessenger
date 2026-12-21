@@ -49,6 +49,8 @@ export function serviceTools() {
           read: risk === 'read',
           ask: risk === 'delete',
           granted: ctx.services.granted(id),
+          // Hat eine KI fremde Webseiten gelesen, könnte dort etwas Untergeschobenes stehen: einmal nachfragen.
+          foreign: ctx.services.foreign(),
           text: risk === 'delete' ? `Bei ${label} etwas löschen oder zurücksetzen (${tool.name})` : `Bei ${label} etwas ändern (${tool.name}). Gilt für den ganzen Auftrag`,
           details: Object.entries(args.args).map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}`).join('\n\n'),
           allowed: () => risk === 'write' && ctx.services.grant(id),

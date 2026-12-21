@@ -21,6 +21,8 @@ src/
   projects.js               Projekte: Name, Beschreibung, Repository (ein Chat hat höchstens eins)
   jobs.js                   Aufträge, die von Anfang bis Ende durchlaufen
   connections.js            Zugänge zu Diensten per Karte (GitHub, Cloudflare, GitLab …)
+  browser.js                Gemeinsames Browserfenster (Chrome bei Cloudflare, ein Tab je Chat)
+  routines.js               Was Trio von selbst beginnt: Zeitplan und Test-Wächter
   mcp.js                    Anmeldung und Werkzeuge von Diensten über MCP
   settings.js               Standardwerte, Grenzen, Prüfung, Umstellung alter Stände
   office.js                 Text aus Word, Excel und PowerPoint
@@ -46,6 +48,7 @@ src/
     repo-search.js          Textsuche im ganzen Repo
     files.js                Anhänge aus dem Chat öffnen (auch ältere Bilder)
     projects.js             Aus einem Chat ein Projekt machen
+    browser.js              Webseiten öffnen, bedienen, ansehen, um Hilfe bitten
     services.js             Zugang anfordern, verbundene Dienste benutzen
     memory.js               Gedächtnis des Teams, Suche im Verlauf
     web.js                  Webseiten lesen (nur Links, die ein Mensch geschickt hat)
@@ -125,9 +128,25 @@ Vorher klären, ob der Anbieter diese Nutzung erlaubt.
 - Ein Auftrag übersteht Neustarts und Störungen. Er hält an, wenn er fertig ist, eine Frage an dich hat, nicht
   vorankommt oder eine Grenze erreicht (Antworten, Dollar). Deine nächste Nachricht setzt ihn fort.
 - Zusammengeführt wird nur mit grünen Tests und nach der Prüfung, und nur genau der geprüfte Stand.
-- Eine Karte bekommst du für: neue Zugänge, Live-Stellen, die erste Änderung je Dienst und Auftrag, jedes Löschen bei
-  einem Dienst, Änderungen an `.github/` oder `AGENTS.md`, kostenpflichtige Extras. Alles einstellbar außer Zugängen,
-  Löschen und Abläufen/Regeln.
+- Rechte (Einstellungen → Ablauf): „Volle Rechte“ (Standard) geht bis live. Eine Karte gibt es dann nur noch bei neuen
+  Zugängen, Kaufen, Löschen und Kündigen, dem ersten Absenden von Angaben je Website, Live-Stellen ohne Tests,
+  Änderungen an `.github/` oder `AGENTS.md` und kostenpflichtigen Extras. Hat eine KI fremde Webseiten gelesen, fragt
+  sie vor der ersten Änderung bei einem Dienst einmal nach.
+- „Fertig“ gilt erst, wenn auch die Aufgaben erledigt sind, die im Auftrag angelegt wurden.
+
+## Routinen
+
+- „Prüf jeden Morgen um 8, ob die App läuft“: Trio beginnt den Auftrag dann von selbst.
+- „Beobachte die Tests“: Trio sieht alle 20 Minuten nach (kostet nichts) und weckt erst bei Rot eine KI.
+- Eine Tagesgrenze in Dollar verhindert, dass Routinen unbemerkt Geld ausgeben.
+
+## Gemeinsames Browserfenster
+
+- Ein echter Chrome bei Cloudflare (Browser Run, Bindung `BROWSER` in `wrangler.toml`). Öffnen: ✦ neben dem Eingabefeld.
+- Die KIs suchen, lesen, klicken und füllen aus; du siehst live zu. Tippst du ins Bild, steuerst du, und sie warten.
+- Für Anmeldungen, Codes und Bezahlen bittet die KI mit einer Karte um dich und macht danach weiter.
+- Jeder Chat hat seinen eigenen, getrennten Tab. Nach 3 Minuten ohne Bedienung schließt er sich, Anmeldungen darin enden damit.
+- Zeit bei Cloudflare: kostenlos 10 Minuten am Tag, mit Workers Paid 10 Stunden im Monat, dann 0,09 $ je Stunde.
 
 ## Zugänge zu Diensten
 
@@ -140,7 +159,7 @@ Vorher klären, ob der Anbieter diese Nutzung erlaubt.
 ## Entwickeln
 
 ```sh
-bun test                  # Tests
+bun test                  # Tests (das Browserfenster nur mit Chromium, siehe test/chrome.js)
 node build.mjs            # baut src/ui.generated.js und dist/worker.js
 bun test/serve.js 8787    # lokale Vorschau mit simulierten KI-Antworten
 ```

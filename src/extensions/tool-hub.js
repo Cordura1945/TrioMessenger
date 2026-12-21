@@ -95,6 +95,8 @@ function describe(name, args) {
       return 'Pull Request zum Veröffentlichen öffnen: ' + args.title;
     case 'job_start':
       return 'Auftrag beginnen: ' + args.goal;
+    case 'routine_set':
+      return 'Routine anlegen: ' + (args.text || 'Tests beobachten');
     case 'connect_request':
       return 'Zugang anfragen: ' + args.service;
     case 'project_set':
