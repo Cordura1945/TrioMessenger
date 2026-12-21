@@ -81,7 +81,7 @@ test('Claude, ChatGPT und Grok erhalten das Foto und ein JPEG für das Video sta
   const pic = await upload(room.files, 'Foto.png', photo.mime, png);
   const video = await upload(room.files, clip.name, clip.mime, Uint8Array.of(1, 2, 3), jpeg);
   const original = room.addMessage('mensch', 'Beschreibe beides.', 'chat', [pic, video]);
-  for (const id of ['claude', 'chatgpt', 'grok']) await room.runAgent(id);
+  for (const id of ['claude', 'chatgpt', 'grok']) await room.runAgent({ id, why: 'user' });
   expect(fetchImpl.calls).toHaveLength(3);
   for (const { body } of fetchImpl.calls) {
     const content = (body.messages || body.input)[0].content;
@@ -113,7 +113,7 @@ for (const agent of ['claude', 'chatgpt', 'grok', 'venice']) {
     for (const model of ['foto', 'text']) {
       room.saveSettings({ approvals: { providerRequests: 'always' }, agents: { [agent]: { enabled: true, authType: agent === 'venice' ? 'apiKey' : 'venice', model } } });
       room.addMessage('mensch', 'Siehst du das?', 'chat', [pic]);
-      await room.runAgent(agent);
+      await room.runAgent({ id: agent, why: 'user' });
       const call = fetchImpl.calls.at(-1);
       expect(call.url).toBe('https://api.venice.ai/api/v1/chat/completions');
       expect(call.body.model).toBe(model);

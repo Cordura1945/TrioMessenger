@@ -107,7 +107,7 @@ describe('Venice', () => {
     await t.idle();
     expect(ws.of('tasks').at(-1).tasks[0]).toMatchObject({ title: 'Sterne zeichnen', assignee: 'mensch', createdBy: 'venice' });
     const reply = ws.of('message').map((m) => m.message).find((m) => m.author === 'venice');
-    expect(reply.text).toBe('Mach ich.\n\nAufgabe #1 steht.');
+    expect(reply).toMatchObject({ text: 'Aufgabe #1 steht.', steps: ['💬 Mach ich.'] });
     expect(JSON.stringify(ws.of('draft'))).not.toContain('werkzeug');
   });
 

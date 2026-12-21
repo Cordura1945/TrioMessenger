@@ -22,9 +22,16 @@ for (const [name, value] of [['anthropic', 'sk-ant-test-1111'], ['openai', 'sk-t
   await page.click(`[data-cred-save="${name}"]`);
   await page.waitForFunction((n) => document.querySelector(`[data-cred-save="${n}"]`)?.closest('.card')?.querySelector('.pill.ok'), name);
 }
+const tab = (key) => page.click(`[data-settings-tab="${key}"]`);
+await tab('projekt');
 await page.fill('[data-key="userName"]', 'Florian');
 await page.locator('[data-key="userName"]').blur();
 await page.waitForTimeout(300);
+await page.fill('#memoryText', 'Florian testet nur am iPhone');
+await page.click('#memoryAdd');
+await page.waitForSelector('.mem');
+await page.screenshot({ path: `${out}/2a_projekt.png` });
+await tab('team');
 // Venice als viertes Mitglied: Key, einschalten, Modell aus der Liste → Name im Chat
 await page.fill('[data-cred-input="venice"]', 'venice-test-4444');
 await page.click('[data-cred-save="venice"]');
@@ -59,6 +66,7 @@ await page.screenshot({ path: `${out}/2d_vorschau.png` });
 await page.click('#contextSheet [data-close]');
 
 // Freigabe-Politik: Aufgaben sollen hier einmal nachfragen
+await tab('ablauf');
 await page.selectOption('[data-approval="tasks"]', 'ask');
 await page.waitForTimeout(300);
 await page.locator('[data-approval="tasks"]').scrollIntoViewIfNeeded();

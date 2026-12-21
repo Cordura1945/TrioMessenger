@@ -57,7 +57,9 @@ describe('Gruppenchat', () => {
 
     const chat = t.ws.of('message').map((m) => m.message).filter((m) => m.kind === 'chat');
     expect(chat.map((m) => m.author)).toEqual(['mensch', 'claude', 'chatgpt']);
-    expect(chat[1].text).toBe('Mach ich. \n\nDer Button ist eingeplant. @ChatGPT, deine Motive bitte.'.replace(' \n', '\n'));
+    // Die kurze Ansage vor dem Werkzeug steht bei den Schritten, nicht in der Antwort.
+    expect(chat[1].text).toBe('Der Button ist eingeplant. @ChatGPT, deine Motive bitte.');
+    expect(chat[1].steps).toEqual(['💬 Mach ich.']);
     const events = t.ws.of('message').map((m) => m.message).filter((m) => m.kind === 'event').map((m) => m.text);
     expect(events[0]).toContain('Claude → ChatGPT: #1 Drei Sternenmotive entwerfen');
 
@@ -68,7 +70,7 @@ describe('Gruppenchat', () => {
     expect(second.at(-1).content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'tu1' });
     // ChatGPT sieht Claudes Nachricht und die Aufgabe
     const gptBody = t.fetchImpl.calls[2].body;
-    expect(gptBody.input[0].content.at(-1).text).toContain('Claude: Mach ich.');
+    expect(gptBody.input[0].content.at(-1).text).toContain('Claude: Der Button ist eingeplant.');
     expect(gptBody.instructions).toContain('#1 [offen] → ChatGPT: Drei Sternenmotive entwerfen');
     // [PASS] → keine Nachricht
     expect(chat.some((m) => m.text.includes('[PASS]'))).toBe(false);
