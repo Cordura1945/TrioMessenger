@@ -6,8 +6,8 @@
 // Modelle ohne eingebautes Function Calling bekommen die Trio-Werkzeuge über eine Anleitung im
 // Prompt („angelernt“): Sie schreiben <werkzeug name="…">{json}</werkzeug>, Trio führt aus.
 import { ApiKeyAuthProvider } from '../auth/providers.js';
-import { fromBase64, isImage, isTextFile, splitContent, toBase64 } from './client.js';
-import { requestJson } from './http.js';
+import { fromBase64, isDocument, isImage, isTextFile, splitContent, toBase64 } from './client.js';
+import { ApiError, requestJson } from './http.js';
 import { OpenAICompatibleClient } from './openai-compatible.js';
 
 export const VENICE_API_URL = 'https://api.venice.ai/api/v1';
@@ -15,6 +15,7 @@ const NAMES = { anthropic: 'Claude', openai: 'ChatGPT', xai: 'Grok' };
 
 const MAX_TEXT_FILE = 200_000;
 const MAX_IMAGE = 15_000_000;
+const MAX_DOCUMENT = 15_000_000;
 const TOOL_BLOCK = /<werkzeug\s+name="([^"]+)"\s*>([\s\S]*?)<\/werkzeug>/g;
 const TOOL_OPEN = '<werkzeug';
 
@@ -24,30 +25,67 @@ export class VeniceClient extends OpenAICompatibleClient {
    * @param {object} o
    * @param {boolean} [o.nativeTools]  Modell kann Function Calling (sonst: angelernt über den Prompt)
    * @param {boolean} [o.vision]       Modell sieht Bilder
+   * Aus dem Katalog kommen später dazu (siehe useModel): efforts, maxOutput.
    */
   constructor({ provider = 'Venice', model, auth, fetchImpl, nativeTools = true, vision = false }) {
-    super({ provider, baseUrl: VENICE_API_URL, model, auth, fetchImpl, tokenParam: 'max_tokens' });
+    super({ provider, baseUrl: VENICE_API_URL, model, auth, fetchImpl, tokenParam: 'max_completion_tokens', streamUsage: true });
     this.nativeTools = nativeTools;
     this.vision = vision;
+    this.efforts = [];
+    this.maxOutput = Infinity;
     this.extraBody = {
-      venice_parameters: { include_venice_system_prompt: false, enable_web_search: 'auto', enable_web_citations: true, strip_thinking_response: true },
+      venice_parameters: { include_venice_system_prompt: false, enable_web_search: 'auto', enable_web_citations: true },
     };
+  }
+
+  /** Fähigkeiten des gewählten Modells aus dem Katalog übernehmen (ohne Eintrag: vorsichtige Annahmen). */
+  useModel(info) {
+    if (!info) return;
+    this.nativeTools = info.functions;
+    this.vision = info.vision;
+    this.efforts = info.efforts || [];
+    this.maxOutput = info.maxOutput || Infinity;
   }
 
   get capabilities() {
     return [
       'Websuche über Venice (nach Bedarf)',
       this.vision ? 'Bilder im Chat ansehen' : null,
-      'Textdateien aus dem Chat lesen',
+      'Textdateien, PDF, Word, Excel und PowerPoint lesen',
       'Bilder erzeugen mit dem Werkzeug bild_erzeugen',
     ].filter(Boolean);
   }
 
+  /**
+   * Lehnt das Modell die Denkstufe oder ein Dokument ab, geht die Anfrage einmal ohne weiter,
+   * statt dass die KI ganz ausfällt.
+   */
   async *streamMessage(req) {
-    const messages = await Promise.all(req.messages.map(async (m) => (m.role === 'user' ? { ...m, content: await this.#userContent(m.content) } : m)));
+    let effort = nearestEffort(req.effort, this.efforts);
+    let documents = true;
+    for (;;) {
+      this.extraBody = { venice_parameters: this.extraBody.venice_parameters, ...(effort ? { reasoning_effort: effort } : {}) };
+      let started = false;
+      try {
+        for await (const event of this.#stream({ ...req, maxTokens: Math.min(req.maxTokens || 8192, this.maxOutput) }, documents)) {
+          started = true;
+          yield event;
+        }
+        return;
+      } catch (error) {
+        const rejected = error instanceof ApiError && [400, 415, 422].includes(error.status) && !started;
+        if (rejected && effort && /reason|effort|think/i.test(error.message)) effort = null;
+        else if (rejected && documents && /file|document|parse|content type/i.test(error.message)) documents = false;
+        else throw error;
+      }
+    }
+  }
+
+  async *#stream(req, documents) {
+    const messages = await Promise.all(req.messages.map(async (m) => (m.role === 'user' ? { ...m, content: await this.#userContent(m.content, documents) } : m)));
     const tools = req.tools || [];
     if (this.nativeTools || !tools.length) {
-      yield* super.streamMessage({ ...req, messages });
+      yield* withoutThinking(super.streamMessage({ ...req, messages }));
       return;
     }
     // Angelernt: Werkzeuge stehen in der Anleitung, Aufrufe kommen als Text zurück.
@@ -55,7 +93,7 @@ export class VeniceClient extends OpenAICompatibleClient {
     let full = '';
     let shown = 0;
     let response = null;
-    for await (const event of super.streamMessage({ ...req, system, messages: textToolMessages(messages), tools: [] })) {
+    for await (const event of withoutThinking(super.streamMessage({ ...req, system, messages: textToolMessages(messages), tools: [] }))) {
       if (event.type === 'text') {
         full += event.delta;
         const safe = visiblePart(full);
@@ -74,8 +112,8 @@ export class VeniceClient extends OpenAICompatibleClient {
     yield { type: 'done', response: { ...response, text, toolCalls } };
   }
 
-  /** Dateien für Venice: Bilder (falls das Modell sieht), Textdateien als Text, sonst ein Hinweis. */
-  async #userContent(content) {
+  /** Dateien für Venice: Bilder (falls das Modell sieht), Text als Text, PDF und Office liest Venice aus. */
+  async #userContent(content, documents) {
     const { text, files } = splitContent(content);
     if (!files.length) return text;
     const parts = [];
@@ -85,6 +123,8 @@ export class VeniceClient extends OpenAICompatibleClient {
           parts.push({ type: 'image_url', image_url: { url: `data:${f.mimeType};base64,${toBase64(await f.bytes())}` } });
         } else if (isTextFile(f.name, f.mimeType) && f.size <= MAX_TEXT_FILE) {
           parts.push({ type: 'text', text: `--- Datei ${f.name} ---\n${new TextDecoder().decode(await f.bytes())}\n--- Ende ${f.name} ---` });
+        } else if (documents && isDocument(f.name, f.mimeType) && f.size <= MAX_DOCUMENT) {
+          parts.push({ type: 'file', file: { filename: f.name, file_data: `data:${f.mimeType || 'application/octet-stream'};base64,${toBase64(await f.bytes())}` } });
         } else {
           parts.push({ type: 'text', text: `(Datei ${f.name} kann ich mit diesem Modell nicht öffnen.)` });
         }
@@ -131,6 +171,9 @@ export class VeniceClient extends OpenAICompatibleClient {
         name: spec.name || prettyModelName(m.id),
         functions: caps.supportsFunctionCalling !== false,
         vision: Boolean(caps.supportsVision),
+        efforts: caps.supportsReasoningEffort ? caps.reasoningEffortOptions || ['low', 'medium', 'high'] : [],
+        maxOutput: spec.maxCompletionTokens || null,
+        price: readPrice(spec.pricing),
         privacy: spec.privacy || null,
         traits: Array.isArray(spec.traits) ? spec.traits : [],
       };
@@ -139,6 +182,44 @@ export class VeniceClient extends OpenAICompatibleClient {
 
   async getModels() {
     return (await this.getModelInfo()).map((m) => m.id);
+  }
+}
+
+const EFFORT_SCALE = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+/** Gewünschte Denkstufe auf die nächstliegende, die das Modell kennt. Ohne Angabe: Standard des Modells. */
+export function nearestEffort(wanted, options) {
+  const usable = options.filter((o) => EFFORT_SCALE.includes(o) && o !== 'none');
+  if (!wanted || wanted === 'auto' || !usable.length) return null;
+  const at = (level) => EFFORT_SCALE.indexOf(level);
+  return usable.reduce((best, o) => (Math.abs(at(o) - at(wanted)) < Math.abs(at(best) - at(wanted)) ? o : best));
+}
+
+/** Preise in Dollar pro 1 Mio. Tokens. */
+function readPrice(pricing) {
+  if (!Number.isFinite(pricing?.input?.usd) || !Number.isFinite(pricing?.output?.usd)) return null;
+  const input = pricing.input.usd;
+  return { input, output: pricing.output.usd, cached: pricing.cache_input?.usd ?? input, cacheWrite: pricing.cache_write?.usd ?? input };
+}
+
+/** Manche Modelle schreiben ihr Nachdenken als <think>…</think> in den Text. Das gehört nicht in den Chat. */
+export function stripThinking(text) {
+  return text.replace(/<think>[\s\S]*?(<\/think>\s*|$)/g, '');
+}
+
+async function* withoutThinking(events) {
+  let full = '';
+  let shown = 0;
+  for await (const event of events) {
+    if (event.type === 'text') {
+      full += event.delta;
+      // Ein angefangenes „<thi“ am Ende noch zurückhalten, bis klar ist, was es wird.
+      const visible = stripThinking(full).replace(/<(t(h(i(nk?)?)?)?)?$/, '');
+      if (visible.length > shown) yield { type: 'text', delta: visible.slice(shown) };
+      shown = Math.max(shown, visible.length);
+    } else if (event.type === 'done') {
+      yield { ...event, response: { ...event.response, text: stripThinking(event.response.text).trim() } };
+    } else yield event;
   }
 }
 

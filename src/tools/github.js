@@ -27,7 +27,7 @@ export function githubTools() {
         const tree = await gh.request('GET', `/git/trees/${encodeURIComponent(ref)}?recursive=1`);
         const prefix = String(args.path || '').replace(/^\/+/, '');
         const files = (tree.tree || []).filter((e) => e.type === 'blob' && e.path.startsWith(prefix));
-        ctx.note(`🔎 ${ctx.agentName} schaut ins Repo${prefix ? `: ${prefix}` : ''}`);
+        step(ctx, `schaut ins Repo${prefix ? `: ${prefix}` : ''}`);
         const shown = files.slice(0, 400).map((e) => `${e.path}${e.size >= 1024 ? ` (${Math.round(e.size / 1024)} KB)` : ''}`);
         return `${files.length} Dateien auf ${ref}${files.length > shown.length ? ' (gekürzt, nimm path)' : ''}:\n${shown.join('\n')}`;
       },
@@ -52,7 +52,7 @@ export function githubTools() {
         const ref = args.ref || (await gh.workBranch());
         const response = await gh.raw(`/tarball/${encodePath(ref)}`, 60_000);
         const { hits, files, more } = await searchTarball(response.body, { query, path: String(args.path || '').replace(/^\/+/, '') });
-        ctx.note(`🔎 ${ctx.agentName} sucht im Repo: ${query.slice(0, 60)}`);
+        step(ctx, `sucht im Repo: ${query.slice(0, 60)}`);
         if (!hits.length) return `Nichts gefunden für „${query}“ (${files} Dateien auf ${ref}).`;
         return `${hits.length}${more ? '+' : ''} Treffer für „${query}“ auf ${ref}:\n${hits.map((h) => `${h.path}:${h.line}: ${h.text}`).join('\n')}${more ? '\n[Mehr Treffer vorhanden – genauer suchen oder path angeben.]' : ''}`;
       },
@@ -80,14 +80,14 @@ export function githubTools() {
         const bytes = decodeBase64(file.content);
         const image = path.match(/\.(png|jpe?g|gif|webp)$/i);
         if (image) {
-          ctx.note(`🖼 ${ctx.agentName} sieht sich ${path} an`);
+          step(ctx, `sieht sich ${path} an`);
           const mime = `image/${image[1].toLowerCase().replace('jpg', 'jpeg')}`;
           return ctx.showImage ? ctx.showImage({ name: path.split('/').pop(), mime, bytes }) : 'Das ist ein Bild.';
         }
         const text = decodeText(bytes);
         if (text === null) return 'Das ist keine Textdatei.';
         const { from, to, total, part } = lineRange(text, args.from_line, args.to_line);
-        ctx.note(`📄 ${ctx.agentName} liest ${path}${from > 1 || to < total ? ` (Zeilen ${from}–${to})` : ''}`);
+        step(ctx, `liest ${path}${from > 1 || to < total ? ` (Zeilen ${from}–${to})` : ''}`);
         if (from === 1 && to === total) return part;
         return `[${path}, Zeilen ${from}–${to} von ${total}]\n${part}${to < total ? `\n[Es geht weiter: from_line=${to + 1}]` : ''}`;
       },
@@ -113,7 +113,7 @@ export function githubTools() {
       async run(args, ctx) {
         const all = await client(ctx).request('GET', `/pulls/${Number(args.number)}/files?per_page=100`);
         const files = args.path ? all.filter((f) => f.filename === args.path) : all;
-        ctx.note(`🧐 ${ctx.agentName} prüft PR #${args.number}`);
+        step(ctx, `prüft PR #${args.number}`);
         const head = `${all.length} Datei(en): ${all.map((f) => f.filename).join(', ')}\n`;
         let out = head;
         for (const f of files) {
@@ -142,7 +142,7 @@ export function githubTools() {
         } catch (error) {
           return `Teststand nicht lesbar (${error.message}). ${ACTIONS_HINT}`;
         }
-        ctx.note(`🚦 ${ctx.agentName} prüft die Tests${args.number ? ` von PR #${args.number}` : ''}`);
+        step(ctx, `prüft die Tests${args.number ? ` von PR #${args.number}` : ''}`);
         if (!runs.length) return 'Für diesen Stand sind (noch) keine Tests gelaufen.';
         const jobs = [];
         for (const run of runs) jobs.push(...((await gh.request('GET', `/actions/runs/${run.id}/jobs`)).jobs || []));
@@ -192,6 +192,9 @@ export function githubTools() {
     },
   ];
 }
+
+/** Zwischenschritt („liest …“). Steht gesammelt an der Antwort statt einzeln im Chat. */
+const step = (ctx, text) => (ctx.step || ctx.note)(text);
 
 async function proposeChange(args, ctx) {
   const gh = client(ctx);
@@ -254,6 +257,7 @@ async function proposeChange(args, ctx) {
   } else {
     ctx.note(`🔀 ${ctx.agentName} hat PR #${pr.number} aktualisiert\n${pr.html_url}`);
   }
+  ctx.changed?.(pr.number);
   return `Pull Request #${pr.number} nach ${base}: ${pr.html_url} (${[...changes.keys()].join(', ')}). Ob die Tests grün sind, zeigt ci_status in ein paar Minuten.`;
 }
 

@@ -94,7 +94,7 @@ describe('Streaming', () => {
     const res = await collect(client.streamMessage({ system: 's', messages: [{ role: 'user', content: 'x' }], maxTokens: 500 }));
     expect(res.text).toBe('Idee: Sterne!');
     expect(res.toolCalls).toEqual([{ id: 'c1', name: 'task_update', args: { id: 3, status: 'erledigt' } }]);
-    expect(res.usage).toEqual({ input: 100, output: 30 });
+    expect(res.usage).toMatchObject({ input: 100, output: 30 });
     const call = fetchImpl.calls[0];
     expect(call.headers.authorization).toBe('Bearer sk-env');
     expect(call.body.max_completion_tokens).toBe(500);
@@ -106,7 +106,7 @@ describe('Ohne Streaming', () => {
   test('sendMessage liest eine normale JSON-Antwort', async () => {
     const fetchImpl = mockFetch({ openai: [() => Response.json({ choices: [{ message: { content: ' Hallo ', tool_calls: [{ id: 'x', function: { name: 'task_update', arguments: '{"id":2}' } }] }, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 5, completion_tokens: 6 } })] });
     const client = new OpenAICompatibleClient({ provider: 'ChatGPT', baseUrl: 'https://api.openai.com/v1', model: 'gpt', auth: new ApiKeyAuthProvider({ credentials: memoryStore({}, { openai: 'k' }), name: 'openai' }), fetchImpl });
-    expect(await client.sendMessage({ system: 's', messages: [] })).toEqual({ text: 'Hallo', toolCalls: [{ id: 'x', name: 'task_update', args: { id: 2 } }], usage: { input: 5, output: 6 }, stop: 'tool_calls' });
+    expect(await client.sendMessage({ system: 's', messages: [] })).toMatchObject({ text: 'Hallo', toolCalls: [{ id: 'x', name: 'task_update', args: { id: 2 } }], usage: { input: 5, output: 6 }, stop: 'tool_calls' });
     expect(fetchImpl.calls[0].body.stream).toBeUndefined();
   });
   test('getModels fragt /models ab', async () => {

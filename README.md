@@ -16,7 +16,10 @@ Live: https://trio-chat.iphone5-florian.workers.dev · Statuscheck: `/health`
 ```
 src/
   worker.js                 Einstieg: liefert die App aus, leitet /ws an den Chatraum
-  room.js                   Chatraum: Verlauf, Aufgaben, Einstellungen, Abfolge der Antworten
+  room.js                   Chatraum: Speicher, Verbindung, Ausführen der Antworten
+  team.js                   Wer ist wann dran und warum (reine Ablauflogik)
+  settings.js               Standardwerte, Grenzen, Prüfung, Umstellung alter Stände
+  office.js                 Text aus Word, Excel und PowerPoint
   agents.js                 Die drei KI-Mitglieder (Name, Anbieter, Standardmodell, Rolle)
   prompt.js                 Systemanweisung + Chatverlauf für ein Mitglied
   security.js               Passwort (PBKDF2) und Sitzungen
@@ -38,6 +41,8 @@ src/
     github.js               Repo lesen, PR-Diffs, Tests, Änderungen als Pull Request
     repo-search.js          Textsuche im ganzen Repo
     files.js                Anhänge aus dem Chat öffnen (auch ältere Bilder)
+    memory.js               Gedächtnis des Teams, Suche im Verlauf
+    web.js                  Webseiten lesen (nur Links, die ein Mensch geschickt hat)
 
   ui/index.html             Die App-Oberfläche (eine Datei)
 test/                       Tests mit Bun (Cloudflare-Laufzeit nachgebildet)
@@ -92,7 +97,11 @@ Vorher klären, ob der Anbieter diese Nutzung erlaubt.
 - Eine KI leitet (Standard: Claude). Ohne `@` antwortet nur sie; ist sie aus, das nächste aktive
   Mitglied. Mit `@Claude`, `@ChatGPT`, `@Grok` oder `@alle` sprichst du gezielt an.
 - Ist die angesprochene KI ausgeschaltet, kommt ein Hinweis. Niemand springt ungefragt ein.
-- Nur die Leitung verteilt Arbeit (`@Name` oder Aufgabe). Rufen andere jemanden, landet das bei der Leitung.
+- `@alle`: Die anderen antworten gleichzeitig und unabhängig, danach fasst die Leitung zu einer Empfehlung zusammen.
+- Nur die Leitung verteilt Arbeit (`@Name` oder Aufgabe). Alle Gerufenen arbeiten gleichzeitig, danach schließt die
+  Leitung selbst ab. Rufen andere jemanden, landet das bei der Leitung.
+- Neuer Pull Request: Eine zweite KI prüft ihn einmal, dann arbeitet der Autor nach und berichtet (abschaltbar).
+- Arbeitsschritte („liest …“, „sucht …“) stehen zugeklappt an der Antwort.
 - Code ändern darf nur, wer „Darf Code ändern“ hat (Standard: nur Claude). Den anderen fehlt das Werkzeug.
 - Jeder Chat hat ein eigenes Aufgaben-Board. `AGENTS.md` aus dem Repo bekommen alle KIs mit.
 - „Was sieht Claude?“ in den Einstellungen zeigt genau den Text, den eine KI bekommt.
