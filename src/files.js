@@ -11,6 +11,7 @@
 //   putPart(id, n, bytes)       → für jeden Teil 0 … parts-1 (je partBytes, der letzte kürzer)
 //   complete(id)                → fertige Metadaten
 import { randomToken } from './security.js';
+import { previewRequired, validPreview } from './extensions/media.js';
 
 export const SQL_MAX_BYTES = 50 * 1024 * 1024;
 export const R2_MAX_BYTES = 5 * 1024 * 1024 * 1024;
@@ -25,6 +26,7 @@ export const FILE_SCHEMA = [
      created INTEGER NOT NULL, created_by TEXT NOT NULL, refs TEXT NOT NULL DEFAULT '{}',
      storage TEXT NOT NULL DEFAULT 'sql', status TEXT NOT NULL DEFAULT 'ready', upload TEXT NOT NULL DEFAULT '{}')`,
   `CREATE TABLE IF NOT EXISTS file_chunks (file_id TEXT NOT NULL, idx INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (file_id, idx))`,
+  `CREATE TABLE IF NOT EXISTS file_previews (file_id TEXT PRIMARY KEY, jpeg BLOB NOT NULL)`,
 ];
 
 export function cleanFilename(name) {
@@ -122,6 +124,21 @@ export class FileStore {
     return { ok: true };
   }
 
+  // Nur während des Uploads. Nach complete ist die Vorschau unveränderlich.
+  putPreview(id, bytes) {
+    const row = this.#row(id);
+    if (!row || row.status !== 'uploading' || row.created_by !== 'mensch' || !previewRequired(row))
+      throw new FileError('Keine Vorschau für diesen Upload möglich.');
+    if (!validPreview(bytes)) throw new FileError('Die Vorschau muss ein JPEG bis 800 KiB sein.');
+    this.sql.exec('INSERT OR REPLACE INTO file_previews (file_id, jpeg) VALUES (?, ?)', id, bytes);
+    return { ok: true };
+  }
+
+  preview(id) {
+    const row = this.sql.exec('SELECT jpeg FROM file_previews WHERE file_id = ?', id).toArray()[0];
+    return row ? new Uint8Array(row.jpeg) : null;
+  }
+
   async complete(id) {
     const row = this.#row(id);
     if (!row || row.status !== 'uploading') throw new FileError('Upload nicht gefunden.', 404);
@@ -148,6 +165,7 @@ export class FileStore {
       }
     }
     this.sql.exec('DELETE FROM file_chunks WHERE file_id = ?', id);
+    this.sql.exec('DELETE FROM file_previews WHERE file_id = ?', id);
     this.sql.exec('DELETE FROM files WHERE id = ?', id);
   }
 
@@ -241,7 +259,7 @@ export class FileStore {
 
   /** Belegter Speicher (nur fertige Dateien). */
   usage() {
-    const row = this.sql.exec("SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM files WHERE status = 'ready'").toArray()[0];
+    const row = this.sql.exec("SELECT COUNT(*) AS count, COALESCE(SUM(size + coalesce(length(jpeg), 0)), 0) AS bytes FROM files LEFT JOIN file_previews ON files.id = file_previews.file_id WHERE status = 'ready'").toArray()[0];
     return { count: row.count, bytes: row.bytes, storage: this.bucket ? 'r2' : 'sql' };
   }
 
