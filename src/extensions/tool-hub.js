@@ -14,6 +14,8 @@ const defaults = new Map([
   ['memory_add', 'write'],
   ['memory_search', 'read'],
   ['ci_status', 'read'],
+  ['repo_search', 'read'],
+  ['file_open', 'read'],
 ]);
 const permissions = new Set(['read', 'write', 'paid', 'external']);
 const labels = {
@@ -82,7 +84,7 @@ function describe(name, args) {
     case 'task_update':
       return 'Aufgabe #' + args.id + ' ändern';
     case 'repo_propose_change':
-      return 'Pull Request · ' + args.branch + ' · ' + args.files.length + ' Datei(en)';
+      return 'Pull Request „' + args.title + '“ · ' + args.branch + ' · ' + args.files.map((f) => f.path).join(', ');
     case 'memory_add':
       return 'Projektwissen speichern';
     default:
@@ -169,13 +171,12 @@ export function createToolHub({ tools, policy = {}, ttlMs = 120000, maxPending =
       if (
         tool.name === 'repo_propose_change' &&
         (!/^[A-Za-z0-9._/-]+$/.test(args.branch) ||
-          ['main', 'master', 'dev'].includes(args.branch) ||
-          args.branch.startsWith('/') ||
+          !args.branch.startsWith(agent + '/') ||
           args.branch.endsWith('/') ||
           !args.files.length ||
           args.files.length > 20)
       ) {
-        return { deny: 'Eigenen Arbeitsbranch und 1 bis 20 Dateien angeben.' };
+        return { deny: 'Eigenen Arbeitsbranch (' + agent + '/…) und 1 bis 20 Dateien angeben.' };
       }
       if (tool.permission === 'read' && !tool.paid) return { allow: true, tool, args };
       if (typeof call.id !== 'string' || !call.id.trim() || call.id.length > 256) return { deny: 'Aufruf-ID fehlt.' };

@@ -266,7 +266,11 @@ export class AnthropicClient extends AIClient {
     const out = [];
     for (const m of messages) {
       if (m.role === 'user') {
-        out.push({ role: 'user', content: await this.#userContent(m.content) });
+        const content = await this.#userContent(m.content);
+        const previous = out[out.length - 1];
+        // Vom Werkzeug geöffnete Dateien (file_open) gehören in dieselbe Nachricht wie das Ergebnis.
+        if (previous?.role === 'user' && previous.content[0]?.type === 'tool_result') previous.content.push(...(typeof content === 'string' ? [{ type: 'text', text: content }] : content));
+        else out.push({ role: 'user', content });
       } else if (m.role === 'assistant') {
         if (m.raw?.provider === 'anthropic') {
           out.push({ role: 'assistant', content: m.raw.content });

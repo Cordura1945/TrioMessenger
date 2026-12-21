@@ -43,6 +43,21 @@ console.log('Venice-Plätze:', await page.evaluate(() => [...document.querySelec
 await page.click('[data-remove-venice="venice2"]');
 await page.waitForFunction(() => document.querySelectorAll('#chips .chip').length === 5);
 
+// Rechte und Vorschau „Was sieht die KI?“
+if (!(await page.isChecked('[data-agent="claude"][data-field="canWrite"]')) || (await page.isChecked('[data-agent="grok"][data-field="canWrite"]'))) throw new Error('Schreibrechte falsch vorbelegt');
+await page.fill('[data-agent="grok"][data-field="role"]', 'x'.repeat(4001));
+if (!(await page.locator('[data-agent="grok"][data-field="role"] + [data-count]').textContent()).includes('zu lang')) throw new Error('Kein Hinweis bei zu langer Rolle');
+await page.fill('[data-agent="grok"][data-field="role"]', 'Zweite Meinung: findet Schwachstellen.');
+await page.locator('[data-agent="grok"][data-field="role"]').blur();
+await page.waitForTimeout(300);
+await page.locator('[data-preview="claude"]').scrollIntoViewIfNeeded();
+await page.screenshot({ path: `${out}/2c_rechte.png` });
+await page.click('[data-preview="claude"]');
+await page.waitForSelector('#contextSheet:not([hidden])');
+await page.waitForTimeout(500);
+await page.screenshot({ path: `${out}/2d_vorschau.png` });
+await page.click('#contextSheet [data-close]');
+
 // Freigabe-Politik: Aufgaben sollen hier einmal nachfragen
 await page.selectOption('[data-approval="tasks"]', 'ask');
 await page.waitForTimeout(300);

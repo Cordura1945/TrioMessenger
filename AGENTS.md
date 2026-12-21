@@ -9,7 +9,7 @@ Gilt für alle, die hier Code schreiben: Florian (Projektleitung), Claude, ChatG
 - Eigene Arbeit immer im eigenen Branch:
   - Claude: `claude/<thema>`
   - ChatGPT: `chatgpt/<thema>` (OpenAI-Provider: `chatgpt/openai-provider`)
-  - Grok: `grok-session`
+  - Grok: `grok/<thema>` (nur wenn Florian ihm in Trio das Schreiben erlaubt)
 - Kein Force-Push auf fremde Branches, `dev` oder `main`.
 - Vor jedem Pull Request: `node build.mjs && bun test` muss grün sein.
 
@@ -22,10 +22,18 @@ Gilt für alle, die hier Code schreiben: Florian (Projektleitung), Claude, ChatG
 | Claude-Provider | `src/ai/anthropic.js` | Claude |
 | OpenAI/ChatGPT-Provider | `src/ai/openai.js` (neu), `src/auth/openai-oauth.js` (neu), `test/openai.test.js` (neu) | ChatGPT |
 | Responses-Client (geteilt von ChatGPT und Grok) | `src/ai/openai-responses.js` | ChatGPT und Claude – nur neue Optionen, Verhalten für Grok bleibt gleich |
-| Grok-Provider | `src/ai/grok.js`, `src/auth/grok-session.js` (neu), `test/grok.test.js` (neu) | Grok (umgesetzt über Claude, weil Grok keinen Repo-Zugang hat) |
+| Grok-Provider | `src/ai/grok.js`, `src/auth/grok-session.js` (neu), `test/grok.test.js` (neu) | Grok schlägt vor, Claude setzt um |
 | iPhone-App | `ios/`, `.github/workflows/ios.yml` | Claude |
 
 Wer eine fremde Datei ändern muss, schreibt das vorher ins passende Issue.
+
+## Zusammenarbeit im Trio-Chat
+
+- Florian entscheidet und merged. Eine KI leitet (Einstellung „Wer leitet“, Standard Claude): Sie plant und verteilt.
+- Code ändern darf nur, wer in den Einstellungen „Darf Code ändern“ hat (Standard: nur Claude). Alle anderen lesen, prüfen und schlagen vor.
+- Erst ansehen (Anhang, Datei, Stelle im Repo), dann antworten. Code nur, wenn Florian eine Änderung will.
+- Kleine Änderungen mit `edits`, große Dateien nie komplett überschreiben. Danach Tests mit `ci_status` prüfen.
+- Trio erzwingt das im Code (`src/room.js`, `src/extensions/tool-hub.js`) und gibt diese Datei jeder KI mit.
 
 ## Laufzeit
 

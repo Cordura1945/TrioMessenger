@@ -273,6 +273,7 @@ textarea.field{resize:vertical;min-height:70px;line-height:1.4}
 .hint a{color:var(--link)}
 .pill{display:inline-block;font-size:12px;padding:3px 9px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);color:var(--muted)}
 .pill.ok{color:var(--ok);border-color:var(--ok-line)}
+pre.ctx{white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.45 ui-monospace,Menlo,monospace;background:var(--code-bg);border-radius:8px;padding:10px;max-height:55vh;overflow:auto;margin:6px 0 0}
 .switch{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:4px}
 .switch input{width:46px;height:28px;appearance:none;-webkit-appearance:none;background:var(--panel2);border:1px solid var(--line);border-radius:999px;position:relative;transition:.2s;flex:none}
 .switch input::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:var(--muted);transition:.2s}
@@ -374,6 +375,13 @@ table.usage td:first-child,table.usage th:first-child{text-align:left}
     <div class="panel" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
       <div class="panel-head"><h2 id="settingsTitle">Einstellungen</h2><button class="secondary" data-close>Fertig</button></div>
       <div class="panel-body" id="settingsBody"></div>
+    </div>
+  </div>
+
+  <div class="sheet" id="contextSheet" hidden>
+    <div class="panel" role="dialog" aria-modal="true" aria-labelledby="contextTitle">
+      <div class="panel-head"><h2 id="contextTitle">Was sieht die KI?</h2><button class="secondary" data-close>Zurück</button></div>
+      <div class="panel-body" id="contextBody"></div>
     </div>
   </div>
 
@@ -671,12 +679,13 @@ function onMessage(m) {
       applySettings(m); renderHeader(); renderChips(); updatePlaceholder(); if (!state.messages.length) renderList(false);
       if (state.credentials?.venice?.set && !state.models.venice && !$('settingsSheet').hidden) { state.models.venice = { models: [] }; send({ type: 'models', agent: 'venice' }); } if (!$('settingsSheet').hidden) renderSettings(); return;
     case 'models': state.models[m.agent] = m; return renderSettings();
+    case 'context_preview': return renderPreview(m);
     case 'cleared': state.messages = []; return renderList(true);
     case 'error': return banner(m.text, true);
   }
 }
 function applySettings(m) {
-  Object.assign(state, { settings: m.settings, agents: m.agents, order: m.order, credentials: m.credentials, usage: m.usage, fileUsage: m.fileUsage, passwordFromSecret: m.passwordFromSecret });
+  Object.assign(state, { settings: m.settings, agents: m.agents, order: m.order, credentials: m.credentials, usage: m.usage, fileUsage: m.fileUsage, passwordFromSecret: m.passwordFromSecret, limits: m.limits });
 }
 
 // ---------- Anmeldung
@@ -768,7 +777,7 @@ $('chatSave').onclick = () => {
   closeSheet('chatSheet');
 };
 $('chatDelete').onclick = () => {
-  if (chatEdit && confirm('Diesen Chat mit seinem Verlauf löschen? Dateien und Aufgaben bleiben.')) {
+  if (chatEdit && confirm('Diesen Chat mit Verlauf und Aufgaben löschen? Dateien bleiben.')) {
     send({ type: 'chat_delete', chatId: chatEdit });
     closeSheet('chatSheet');
   }
@@ -809,12 +818,16 @@ function renderHeader() {
   names.push(esc(state.settings?.userName || 'Du'));
   sub.innerHTML = `${sky}<span class="stext">${names.join(', ')}</span>`;
 }
+// Wer leitet: gewähltes Mitglied, sonst Claude, sonst das nächste aktive (wie leadAgent in agents.js)
+function leadId(members) {
+  return [state.settings?.responders, 'claude', 'chatgpt', 'venice', 'venice2', 'venice3', 'venice4', 'grok'].find((id) => members.includes(id));
+}
 function updatePlaceholder() {
   const members = chatMemberIds();
   const r = state.settings?.responders;
   if (members.length === 1) input.placeholder = `Nachricht an ${agentName(members[0])}`;
   else if (!members.length) input.placeholder = 'Nachricht (keine KI in diesem Chat)';
-  else input.placeholder = !r || r === 'alle' || !members.includes(r) ? 'Nachricht an alle' : `Nachricht an ${agentName(r)}`;
+  else input.placeholder = r === 'alle' ? 'Nachricht an alle' : `Nachricht an ${agentName(leadId(members))}`;
 }
 
 function nearBottom() { const l = $('list'); return l.scrollHeight - l.scrollTop - l.clientHeight < 140; }
@@ -1383,6 +1396,8 @@ $('composer').onsubmit = (e) => {
   if (!text && !ready.length) { if (state.busy) send({ type: 'stop', chatId: state.chatId }); return; }
   if (state.pending.some((p) => !p.id && !p.error)) return;
   const full = state.replyTo ? `> ${agentName(state.replyTo.author)}: ${excerpt(state.replyTo.text)}\n\n${text}` : text;
+  const max = state.limits?.message;
+  if (max && full.length > max) return banner(`Zu lang: ${full.length.toLocaleString('de-DE')} von höchstens ${max.toLocaleString('de-DE')} Zeichen. Häng den Text als Datei an.`, true);
   if (send({ type: 'send', chatId: state.chatId, text: full, replyTo: state.replyTo?.id, files: ready.map((p) => p.id) })) {
     input.value = '';
     state.pending.forEach((p) => p.preview && URL.revokeObjectURL(p.preview));
@@ -1416,13 +1431,15 @@ function assigneeOptions(selected) {
     .map(([v, l]) => `<option value="${v}" ${v === selected ? 'selected' : ''}>${esc(l)}</option>`).join('');
 }
 function renderTasks() {
-  const open = state.tasks.filter((t) => t.status !== 'erledigt').length;
+  // Jeder Chat hat sein eigenes Board.
+  const tasks = state.tasks.filter((t) => t.chatId === state.chatId);
+  const open = tasks.filter((t) => t.status !== 'erledigt').length;
   $('taskBadge').hidden = !open; $('taskBadge').textContent = open;
   if ($('tasksSheet').hidden && document.activeElement?.id !== 'taskTitle') { /* nur Badge */ }
   $('taskAssignee').innerHTML = assigneeOptions($('taskAssignee').value || 'mensch');
   const groups = [['offen', 'Offen'], ['in_arbeit', 'In Arbeit'], ['erledigt', 'Erledigt']];
-  $('taskList').innerHTML = state.tasks.length ? groups.map(([key, title]) => {
-    const items = state.tasks.filter((t) => t.status === key);
+  $('taskList').innerHTML = tasks.length ? groups.map(([key, title]) => {
+    const items = tasks.filter((t) => t.status === key);
     if (!items.length) return '';
     return `<div class="group-title">${title}</div><div class="card" style="padding:4px 14px">${items.map((t) => {
       const c = COLORS[t.assignee];
@@ -1431,7 +1448,7 @@ function renderTasks() {
         <button class="status-btn ${t.status}" data-task="${t.id}" data-status="${NEXT_STATUS[t.status]}">${STATUS_LABEL[t.status]}</button>
         <button class="x" data-del="${t.id}" aria-label="Aufgabe löschen">×</button></div>`;
     }).join('')}</div>`;
-  }).join('') : '<p class="hint" style="text-align:center;margin-top:20px">Noch keine Aufgaben. Die KIs legen hier selbst welche an, wenn sie Arbeit verteilen.</p>';
+  }).join('') : '<p class="hint" style="text-align:center;margin-top:20px">Noch keine Aufgaben in diesem Chat. Die KIs legen hier selbst welche an, wenn sie Arbeit verteilen.</p>';
 }
 $('taskList').onclick = (e) => {
   const s = e.target.closest('[data-task]');
@@ -1556,6 +1573,31 @@ function grokPollTick(force) {
 window.addEventListener('trio:resume', () => setTimeout(() => grokPollTick(true), 800));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(() => grokPollTick(true), 800); });
 
+function countHint(text, limit) {
+  const max = state.limits?.[limit];
+  if (!max) return '';
+  const over = text.length > max;
+  return `<div class="hint ${over ? 'danger' : ''}" data-count>${text.length.toLocaleString('de-DE')} von ${max.toLocaleString('de-DE')} Zeichen${over ? ' – zu lang, wird nicht gespeichert' : ''}</div>`;
+}
+function renderPreview(m) {
+  const block = (title, text) => `<div class="card"><h3>${title}</h3><pre class="ctx">${esc(text)}</pre></div>`;
+  const facts = [
+    m.active ? null : 'Gerade nicht aktiv in diesem Chat',
+    `Modell: ${m.model || '–'}`,
+    `Leitung: ${m.lead}`,
+    !m.github ? 'GitHub nicht verbunden' : m.canWrite ? 'Darf Code ändern' : 'Darf keinen Code ändern, nur lesen',
+    m.sees ? 'Sieht Bilder' : 'Sieht keine Bilder',
+    `Umfang: ${(m.system.length + m.transcript.length).toLocaleString('de-DE')} Zeichen`,
+    m.attachments.length ? `Neue Anhänge: ${m.attachments.join(', ')}` : null,
+  ].filter(Boolean);
+  $('contextTitle').textContent = `Was sieht ${agentName(m.agent)}?`;
+  $('contextBody').innerHTML = `<div class="card"><h3>Im Chat „${esc(m.chatName)}“</h3>${facts.map((f) => `<div>${esc(f)}</div>`).join('')}
+      <div class="hint">Genau das bekäme ${esc(agentName(m.agent))}, wenn es jetzt an der Reihe wäre.</div></div>
+    ${block('Anweisungen', m.system)}
+    ${block('Verlauf', m.transcript)}
+    <div class="card"><h3>Werkzeuge <small>${m.tools.length}</small></h3>${m.tools.map((t) => `<div style="margin-top:8px"><b>${esc(t.name)}</b><div class="hint" style="margin-top:2px">${esc(t.description)}</div></div>`).join('')}</div>`;
+  openSheet('contextSheet');
+}
 function renderSettings() {
   const s = state.settings;
   if (!s) return;
@@ -1592,8 +1634,11 @@ function renderSettings() {
         : `<div class="inline"><input class="field" data-agent="${id}" data-field="model" value="${esc(cfg.model)}" list="models-${id}" autocapitalize="off" spellcheck="false"><button class="secondary" data-models="${id}">Liste laden</button></div>`}
       <datalist id="models-${id}">${(models?.models || []).map((m) => `<option value="${esc(m)}">`).join('')}</datalist>
       ${models?.error ? `<div class="hint danger">${esc(models.error)}</div>` : models?.models?.length && !(a.dynamicName && models.info) ? `<div class="hint">${models.models.length} Modelle gefunden – tipp ins Feld, um zu wählen.</div>` : ''}
+      ${a.visionKnown && !a.vision ? '<div class="hint danger">Dieses Modell sieht keine Bilder. Für Fotos und Screenshots ein anderes wählen.</div>' : ''}
       <label class="lbl">Rolle im Team</label>
-      <textarea class="field" data-agent="${id}" data-field="role" rows="2">${esc(cfg.role)}</textarea>
+      <textarea class="field" data-agent="${id}" data-field="role" data-limit="role" rows="3">${esc(cfg.role)}</textarea>${countHint(cfg.role, 'role')}
+      <div class="switch" style="margin-top:12px"><span>Darf Code ändern<br><small class="hint">Pull Requests im GitHub-Repo. Lesen dürfen alle.</small></span><input type="checkbox" data-agent="${id}" data-field="canWrite" ${cfg.canWrite ? 'checked' : ''} aria-label="${esc(a.name)} darf Code ändern"></div>
+      <button class="secondary" data-preview="${id}" style="width:100%;margin-top:12px">Was sieht ${esc(a.name)}?</button>
       ${addVenice}
     </div>`;
   }).join('');
@@ -1607,20 +1652,20 @@ function renderSettings() {
   $('settingsBody').innerHTML = `
     <div class="card"><h3>Du und das Projekt</h3>
       <label class="lbl">Dein Name im Chat</label><input class="field" data-key="userName" value="${esc(s.userName)}" placeholder="Dein Vorname" maxlength="40">
-      <label class="lbl">Worum geht es? (sehen alle KIs)</label><textarea class="field" data-key="project" rows="4">${esc(s.project)}</textarea>
+      <label class="lbl">Worum geht es? (sehen alle KIs)</label><textarea class="field" data-key="project" data-limit="project" rows="4">${esc(s.project)}</textarea>${countHint(s.project, 'project')}
     </div>
     ${agentCards}
     <div class="card"><h3>GitHub <small>optional</small></h3>
       <label class="lbl">Repository</label><input class="field" data-key="githubRepo" value="${esc(s.githubRepo)}" placeholder="name/repo" autocapitalize="off" spellcheck="false">
       ${credentialBlock('github', 'Zugangs-Token', 'github_pat_…', 'https://github.com/settings/personal-access-tokens/new', false)}
-      <div class="hint">Am besten ein „Fine-grained token“ nur für dieses Repo mit Lese- und Schreibrecht für <b>Contents</b> und <b>Pull requests</b>. Die KIs schreiben nie direkt auf den Haupt-Branch, sondern öffnen Pull Requests.</div>
+      <div class="hint">Am besten ein „Fine-grained token“ nur für dieses Repo mit Lese- und Schreibrecht für <b>Contents</b> und <b>Pull requests</b> sowie Leserecht für <b>Actions</b> (damit die KIs Testergebnisse sehen). Änderungen kommen als Pull Request nach <b>dev</b>, wenn es den Branch gibt, sonst zum Haupt-Branch. Die Regeln aus <b>AGENTS.md</b> lesen alle KIs mit.</div>
     </div>
     <div class="card"><h3>Ablauf</h3>
-      <label class="lbl">Wer antwortet, wenn du niemanden mit @ ansprichst?</label>
-      <select class="field" data-key="responders"><option value="alle" ${s.responders === 'alle' ? 'selected' : ''}>Alle</option>${state.order.filter(visibleAgent).map((id) => `<option value="${id}" ${s.responders === id ? 'selected' : ''}>${esc(state.agents[id].name)}</option>`).join('')}</select>
+      <label class="lbl">Wer leitet und antwortet, wenn du niemanden mit @ ansprichst?</label>
+      <select class="field" data-key="responders"><option value="alle" ${s.responders === 'alle' ? 'selected' : ''}>Alle nacheinander</option>${state.order.filter(visibleAgent).map((id) => `<option value="${id}" ${s.responders === id ? 'selected' : ''}>${esc(state.agents[id].name)}</option>`).join('')}</select>
       <label class="lbl">Höchstens so viele KI-Antworten am Stück</label><input class="field" type="number" min="1" max="20" data-key="maxTurns" data-number value="${s.maxTurns}">
       <label class="lbl">Höchstlänge einer Antwort (Tokens)</label><input class="field" type="number" min="256" max="32000" step="256" data-key="maxTokens" data-number value="${s.maxTokens}">
-      <div class="hint">Das Limit schützt vor endlosen Diskussionen und hohen Kosten. Während die KIs schreiben, wird der Senden-Knopf zum Stopp-Knopf.</div>
+      <div class="hint">Nur die Leitung verteilt Arbeit an andere. Ist sie ausgeschaltet, übernimmt das nächste aktive Mitglied. Wer Code ändern darf, bekommt mindestens 16.000 Tokens, damit Änderungen nicht abbrechen. Das Limit schützt vor endlosen Diskussionen und hohen Kosten. Während die KIs schreiben, wird der Senden-Knopf zum Stopp-Knopf.</div>
     </div>
     ${approvalsCard()}
     ${filesCard()}
@@ -1640,8 +1685,13 @@ function renderSettings() {
   if (focus) document.querySelector(`[data-key="${focus}"],[data-cred-input="${focus}"]`)?.focus();
 }
 
+$('settingsBody').addEventListener('input', (e) => {
+  const el = e.target;
+  if (el.dataset.limit && el.nextElementSibling?.dataset.count !== undefined) el.nextElementSibling.outerHTML = countHint(el.value, el.dataset.limit);
+});
 $('settingsBody').addEventListener('change', (e) => {
   const el = e.target;
+  if (el.dataset.limit && el.value.length > state.limits?.[el.dataset.limit]) return; // Hinweis steht unter dem Feld
   if (el.dataset.key) {
     const value = el.dataset.number !== undefined ? Number(el.value) : el.value;
     send({ type: 'settings', settings: { [el.dataset.key]: value } });
@@ -1669,6 +1719,8 @@ $('settingsBody').addEventListener('click', (e) => {
   if (addV) { send({ type: 'settings', chatId: state.chatId, settings: { agents: { [addV.dataset.addVenice]: { enabled: true, model: '' } } } }); return; }
   const remV = e.target.closest('[data-remove-venice]');
   if (remV) { send({ type: 'settings', settings: { agents: { [remV.dataset.removeVenice]: { enabled: false } } } }); return; }
+  const preview = e.target.closest('[data-preview]');
+  if (preview) { send({ type: 'context_preview', agent: preview.dataset.preview, chatId: state.chatId }); return; }
   const models = e.target.closest('[data-models]');
   if (models) { models.textContent = 'Lade …'; send({ type: 'models', agent: models.dataset.models }); return; }
   const login = e.target.closest('[data-login]');
