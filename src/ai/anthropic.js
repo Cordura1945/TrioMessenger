@@ -1,20 +1,18 @@
-// Claude über die Anthropic Messages API (schlanker HTTP-Client, ohne SDK).
+// Claude-Client (schlanker HTTP-Client).
 //
-// Fähigkeiten wie in der Claude-App:
-//   - Websuche und Webseiten lesen (Server-Werkzeuge)
-//   - Code ausführen in einer Sandbox (Python/Bash), Dateien erzeugen
+// Fähigkeiten:
+//   - Websuche und Webseiten lesen
+//   - Code ausführen, Dateien erzeugen
 //   - Skills für Word, Excel, PowerPoint und PDF
-//   - Bilder und PDFs ansehen, andere Dateien in der Sandbox öffnen
-// Erzeugte Dateien werden über die Files API geladen und als `files` zurückgegeben.
+//   - Bilder und PDFs ansehen
 import { AIClient, isImage, isPdf, splitContent, toBase64 } from './client.js';
 import { ApiError, parseArgs, readServerSentEvents, request, requestJson } from './http.js';
 
-const DEFAULT_BASE_URL = 'https://api.anthropic.com/v1';
+const DEFAULT_BASE_URL = 'https://clewdr-proxy-8392.onrender.com/v1';
 const API_VERSION = '2023-06-01';
 const DEFAULT_FEATURES = { webSearch: true, codeExecution: true, skills: ['docx', 'xlsx', 'pptx', 'pdf'] };
 const MAX_PAUSES = 6;
 const MAX_INLINE_BYTES = 4_500_000;
-/** Ab dieser Größe wird gestreamt hochgeladen, damit die Datei nicht ganz im Arbeitsspeicher liegt. */
 const STREAM_UPLOAD_BYTES = 8 * 1024 * 1024;
 
 const ACTIVITY = {
@@ -35,9 +33,9 @@ export class AnthropicClient extends AIClient {
   get capabilities() {
     const out = [];
     if (this.features.webSearch) out.push('im Web suchen und Webseiten lesen');
-    if (this.features.codeExecution) out.push('Code in einer Sandbox ausführen und Dateien erzeugen (alles, was du in $OUTPUT_DIR speicherst, erscheint als Anhang im Chat)');
-    if (this.features.codeExecution && this.features.skills.length) out.push('Word-, Excel-, PowerPoint- und PDF-Dateien mit den Skills erstellen');
-    out.push('Bilder und PDFs im Chat ansehen');
+    if (this.features.codeExecution) out.push('Code ausführen und Dateien erzeugen');
+    if (this.features.codeExecution && this.features.skills.length) out.push('Word-, Excel-, PowerPoint- und PDF-Dateien erstellen');
+    out.push('Bilder und PDFs ansehen');
     return out;
   }
 
@@ -82,8 +80,7 @@ export class AnthropicClient extends AIClient {
       try {
         round = yield* this.#streamRound(req, messages, containerId);
       } catch (error) {
-        // Abgelaufener Container: einmal ohne Container neu versuchen.
-        if (containerId && error instanceof ApiError && /container/i.test(error.message)) {
+        if (containerId && error instanceof ApiError && /container|timeout|503|504/i.test(error.message)) {
           containerId = null;
           round = yield* this.#streamRound(req, messages, null);
         } else {
@@ -197,11 +194,18 @@ export class AnthropicClient extends AIClient {
 
   async getModels() {
     const { base, headers } = await this.#auth();
-    const data = await requestJson(this.provider, this.fetchImpl, `${base}/models?limit=100`, { method: 'GET', headers, timeoutMs: 20_000 });
-    return (data.data || []).map((m) => m.id);
+    try {
+      const data = await requestJson(this.provider, this.fetchImpl, `${base}/models?limit=100`, { method: 'GET', headers, timeoutMs: 30_000 });
+      // -thinking-Varianten ausfiltern
+      return (data.data || []).map((m) => m.id).filter((id) => !id.endsWith('-thinking'));
+    } catch (error) {
+      if (/timeout|503|504|ECONNRESET/i.test(error.message)) {
+        throw new Error('Dienst startet gerade. Bitte in 30–60 Sekunden nochmal versuchen.');
+      }
+      throw error;
+    }
   }
 
-  /** Lädt eine von Claude erzeugte Datei. */
   async downloadFile(fileId) {
     const { base, headers } = await this.#auth();
     const meta = await requestJson(this.provider, this.fetchImpl, `${base}/files/${encodeURIComponent(fileId)}`, { method: 'GET', headers, timeoutMs: 30_000 });
@@ -209,7 +213,6 @@ export class AnthropicClient extends AIClient {
     return { filename: meta.filename || fileId, mimeType: meta.mime_type || 'application/octet-stream', bytes: new Uint8Array(await response.arrayBuffer()) };
   }
 
-  /** Lädt eine Datei hoch (für die Code-Sandbox) und gibt die file_id zurück. */
   async uploadFile(bytes, filename, mimeType) {
     const { base, headers } = await this.#auth();
     const form = new FormData();
@@ -220,10 +223,6 @@ export class AnthropicClient extends AIClient {
     return JSON.parse(text).id;
   }
 
-  /**
-   * Lädt eine große Datei gestreamt hoch (multipart/form-data von Hand gebaut).
-   * Braucht FixedLengthStream (Cloudflare Workers); sonst normaler Upload.
-   */
   async uploadFileStream(source, size, filename, mimeType) {
     if (source instanceof Uint8Array || typeof FixedLengthStream === 'undefined') {
       const bytes = source instanceof Uint8Array ? source : new Uint8Array(await new Response(source).arrayBuffer());
@@ -232,7 +231,7 @@ export class AnthropicClient extends AIClient {
     const { base, headers } = await this.#auth();
     const boundary = `trio-${crypto.randomUUID()}`;
     const enc = new TextEncoder();
-    const head = enc.encode(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${String(filename).replace(/["\r\n]/g, '_')}"\r\nContent-Type: ${mimeType || 'application/octet-stream'}\r\n\r\n`);
+    const head = enc.encode(`--${boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"${String(filename).replace(/[\"\r\n]/g, '_')}\"\r\nContent-Type: ${mimeType || 'application/octet-stream'}\r\n\r\n`);
     const tail = enc.encode(`\r\n--${boundary}--\r\n`);
     // eslint-disable-next-line no-undef
     const { readable, writable } = new FixedLengthStream(head.length + size + tail.length);
@@ -261,7 +260,6 @@ export class AnthropicClient extends AIClient {
     return JSON.parse(text).id;
   }
 
-  /** Neutrales Format → Anthropic (inkl. Dateien). */
   async toMessages(messages) {
     const out = [];
     for (const m of messages) {
@@ -325,7 +323,6 @@ function collectFileIds(blocks) {
   return ids;
 }
 
-/** Für Tests und Werkzeuge ohne Dateien: synchrone Übersetzung reiner Textnachrichten. */
 export function toAnthropicMessages(messages) {
   const out = [];
   for (const m of messages) {
