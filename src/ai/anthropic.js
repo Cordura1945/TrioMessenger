@@ -1,17 +1,15 @@
-// Claude über den selbst gehosteten ClewdR-Reverse-Proxy (Claude-Pro-Websession).
-// Kein offizieller Anthropic-API-Key mehr.
+// Claude über die Anthropic Messages API (schlanker HTTP-Client, ohne SDK).
 //
-// Proxy:
-//   Base: https://clewdr-proxy-8392.onrender.com
-//   Messages: /v1/messages
-//   Auth: Authorization: Bearer <CLEWDR_PASSWORD>
-//
-// Der Proxy ist OpenAI-kompatibel unter /v1 und Anthropic-kompatibel unter /v1/messages.
-// Modellnamen bleiben die von Claude.
+// Fähigkeiten wie in der Claude-App:
+//   - Websuche und Webseiten lesen (Server-Werkzeuge)
+//   - Code ausführen in einer Sandbox (Python/Bash), Dateien erzeugen
+//   - Skills für Word, Excel, PowerPoint und PDF
+//   - Bilder und PDFs ansehen, andere Dateien in der Sandbox öffnen
+// Erzeugte Dateien werden über die Files API geladen und als `files` zurückgegeben.
 import { AIClient, isImage, isPdf, splitContent, toBase64 } from './client.js';
 import { ApiError, parseArgs, readServerSentEvents, request, requestJson } from './http.js';
 
-const DEFAULT_BASE_URL = 'https://clewdr-proxy-8392.onrender.com/v1';
+const DEFAULT_BASE_URL = 'https://api.anthropic.com/v1';
 const API_VERSION = '2023-06-01';
 const DEFAULT_FEATURES = { webSearch: true, codeExecution: true, skills: ['docx', 'xlsx', 'pptx', 'pdf'] };
 const MAX_PAUSES = 6;
@@ -45,7 +43,6 @@ export class AnthropicClient extends AIClient {
 
   async #auth() {
     const { headers, baseUrl } = await this.auth.getRequestAuth();
-    // ClewdR erwartet Bearer-Token (das Proxy-Passwort). anthropic-version bleibt für Kompatibilität.
     return { base: baseUrl || this.baseUrl, headers: { 'anthropic-version': API_VERSION, ...headers } };
   }
 
@@ -85,8 +82,8 @@ export class AnthropicClient extends AIClient {
       try {
         round = yield* this.#streamRound(req, messages, containerId);
       } catch (error) {
-        // Abgelaufener Container oder Render-Cold-Start: einmal ohne Container neu versuchen.
-        if (containerId && error instanceof ApiError && /container|timeout|503|504/i.test(error.message)) {
+        // Abgelaufener Container: einmal ohne Container neu versuchen.
+        if (containerId && error instanceof ApiError && /container/i.test(error.message)) {
           containerId = null;
           round = yield* this.#streamRound(req, messages, null);
         } else {
@@ -200,16 +197,8 @@ export class AnthropicClient extends AIClient {
 
   async getModels() {
     const { base, headers } = await this.#auth();
-    try {
-      const data = await requestJson(this.provider, this.fetchImpl, `${base}/models?limit=100`, { method: 'GET', headers, timeoutMs: 30_000 });
-      return (data.data || []).map((m) => m.id);
-    } catch (error) {
-      // Render-Free kann langsam starten – bei Timeout eine klare Meldung geben.
-      if (/timeout|503|504|ECONNRESET/i.test(error.message)) {
-        throw new Error('ClewdR-Proxy wacht gerade auf (Render Free). Bitte in 30–60 Sekunden nochmal versuchen.');
-      }
-      throw error;
-    }
+    const data = await requestJson(this.provider, this.fetchImpl, `${base}/models?limit=100`, { method: 'GET', headers, timeoutMs: 20_000 });
+    return (data.data || []).map((m) => m.id);
   }
 
   /** Lädt eine von Claude erzeugte Datei. */
@@ -243,7 +232,7 @@ export class AnthropicClient extends AIClient {
     const { base, headers } = await this.#auth();
     const boundary = `trio-${crypto.randomUUID()}`;
     const enc = new TextEncoder();
-    const head = enc.encode(`--${boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"${String(filename).replace(/[\"\r\n]/g, '_')}\"\r\nContent-Type: ${mimeType || 'application/octet-stream'}\r\n\r\n`);
+    const head = enc.encode(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${String(filename).replace(/["\r\n]/g, '_')}"\r\nContent-Type: ${mimeType || 'application/octet-stream'}\r\n\r\n`);
     const tail = enc.encode(`\r\n--${boundary}--\r\n`);
     // eslint-disable-next-line no-undef
     const { readable, writable } = new FixedLengthStream(head.length + size + tail.length);

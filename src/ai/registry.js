@@ -15,7 +15,7 @@ import { registerVenice } from './venice.js';
 export { OPENAI_TOOLS } from './openai.js';
 
 export const PROVIDER_INFO = {
-  anthropic: { label: 'Claude (ClewdR)', keyHint: 'Proxy-Passwort', keyUrl: 'https://clewdr-proxy-8392.onrender.com' },
+  anthropic: { label: 'Anthropic', keyHint: 'sk-ant-…', keyUrl: 'https://console.anthropic.com/settings/keys' },
   openai: { label: 'OpenAI', keyHint: 'sk-…', keyUrl: 'https://platform.openai.com/api-keys' },
   xai: { label: 'xAI', keyHint: 'xai-…', keyUrl: 'https://console.x.ai' },
   venice: { label: 'Venice', keyHint: 'Venice-Key', keyUrl: 'https://venice.ai/settings/api' },
@@ -48,16 +48,15 @@ export class ClientRegistry {
 }
 
 /**
- * Standard-Belegung: Claude über ClewdR-Proxy (Bearer-Passwort), andere mit API-Key.
+ * Standard-Belegung: alle drei Anbieter mit API-Key, Grok zusätzlich mit vorbereiteter Session.
  * @param {object} [options]
  * @param {boolean} [options.chatgptOAuth]  Sign in with ChatGPT anbieten (Feature-Flag, Standard aus)
  */
 export function createDefaultRegistry({ chatgptOAuth = true } = {}) {
   const registry = new ClientRegistry();
 
-  // Claude: API-Key-Feld wird für das ClewdR-Proxy-Passwort wiederverwendet (Bearer).
   registry.register('anthropic', 'apiKey', {
-    createAuth: ({ credentials }) => new ApiKeyAuthProvider({ credentials, name: 'anthropic', header: 'authorization' }),
+    createAuth: ({ credentials }) => new ApiKeyAuthProvider({ credentials, name: 'anthropic', header: 'x-api-key' }),
     createClient: ({ model, auth, fetchImpl }) => new AnthropicClient({ model, auth, fetchImpl }),
   });
 
