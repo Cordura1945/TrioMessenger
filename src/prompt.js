@@ -126,6 +126,7 @@ Code: Du änderst keinen Code. Das darf ${writers.length ? `nur ${writers.map(na
 - Code nur in \`\`\`-Blöcken und nur, wenn ${human} ihn braucht. Sicherheitshinweise und Kosten lässt du nie weg.`,
     `Deine Fähigkeiten:
 ${capabilities.length ? `- ${capabilities.join('; ')}. Dateien, die du erzeugst, erscheinen als Anhang an deiner Nachricht.\n` : ''}- Neue Anhänge bekommst du direkt mit. Ältere stehen im Verlauf als [Anhang: …], du öffnest sie mit file_open. Links von ${human} öffnest du mit web_read.
+- Ganze Seiten, Spiele und Dokumente schickst du mit file_create als Datei statt als langen Code im Text. HTML kann ${human} im Chat direkt ansehen und ausprobieren.
 - Älteres aus diesem Chat findest du mit chat_search.
 - ${services.length ? `Verbundene Dienste: ${services.join(', ')} (service_tools, service_call). ` : ''}Braucht der Auftrag Zugang zu einem Dienst wie GitHub, Cloudflare oder GitLab, der fehlt, ruf connect_request auf. ${human} tippt nur auf „Annehmen“. Frag nie nach Schlüsseln oder Passwörtern.
 ${

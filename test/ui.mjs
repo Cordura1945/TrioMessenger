@@ -7,7 +7,9 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true, colorScheme: 'dark' });
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
-page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+// Die kleine HTML-Vorschau blockiert Skripte und fremde Server mit Absicht.
+const wanted = /Blocked script execution in '[^']*\?klein'|fremd\.example\.org.*Content Security Policy/s;
+page.on('console', (m) => { if (m.type() === 'error' && !wanted.test(m.text())) errors.push(m.text()); });
 const idle = () => page.waitForFunction(() => document.getElementById('sendBtn').dataset.mode === 'send' && !document.querySelector('.cursor, .bubble.typing'), null, { timeout: 30000 });
 
 await page.goto(url);
@@ -256,6 +258,52 @@ if (await page.locator('[data-browser]').count()) {
   await page.waitForSelector('#browserBar:not([hidden])');
   await page.screenshot({ path: `${out}/26_browser_leiste.png` });
 }
+// HTML im Chat: kleine Vorschau ohne Skripte, große zum Ausprobieren, Code, Desktop-Breite
+for (const host of ['https://example.com/**', 'https://fremd.example.org/**']) await page.context().route(host, (route) => route.fulfill({ contentType: 'text/html', body: 'ok' }));
+const loads = [];
+page.on('request', (r) => { if (/\/files\/|\/vorschau\/|fremd\.example/.test(r.url())) loads.push(r.url().replace(/^https?:\/\/[^/]+/, '')); });
+const failed = [];
+page.on('requestfailed', (r) => failed.push([r.url(), r.failure()?.errorText]));
+await showNow('html');
+await page.waitForSelector('.htmlcard');
+await page.waitForTimeout(600);
+await page.screenshot({ path: `${out}/28_html_karte.png` });
+const small = loads.filter((u) => u.includes('klein')).length;
+if (small !== 1) throw new Error('Kleine Vorschau geladen: ' + small);
+if (loads.some((u) => u.includes('app.js')) || !failed.some(([u, why]) => u.includes('bild.png') && why === 'csp')) throw new Error('Kleine Vorschau lädt zu viel: ' + JSON.stringify([loads, failed]));
+if (!loads.some((u) => u.includes('style.css'))) throw new Error('style.css fehlt in der kleinen Vorschau');
+// Neue Nachrichten laden die Vorschau nicht noch einmal
+await page.fill('#input', '@Grok schön?');
+await page.keyboard.press('Enter');
+await page.waitForTimeout(300);
+await idle();
+if (loads.filter((u) => u.includes('klein')).length !== 1) throw new Error('Vorschau lädt bei jeder Änderung neu');
+await page.click('.htmlcard');
+const frame = await page.waitForSelector('#previewStage iframe').then((f) => f.contentFrame());
+await frame.waitForSelector('body[data-bereit]');
+await frame.click('button');
+await frame.click('button');
+const inside = await frame.evaluate(() => ({ text: document.querySelector('#n').textContent, access: document.body.dataset.zugriff, mode: document.title, padding: getComputedStyle(document.body).paddingTop }));
+if (inside.text !== '2 Sterne' || inside.access !== 'nein' || inside.mode !== 'CSS1Compat' || inside.padding !== '22px') throw new Error('Vorschau: ' + JSON.stringify(inside));
+await page.screenshot({ path: `${out}/29_html_vorschau.png` });
+const [popup] = await Promise.all([page.waitForEvent('popup'), frame.click('a')]);
+await popup.waitForURL('https://example.com/');
+if (!(await frame.evaluate(() => document.querySelector('#n')))) throw new Error('Link: ' + popup.url());
+await popup.close();
+await page.click('#previewWide');
+await page.waitForTimeout(200);
+if ((await frame.evaluate(() => innerWidth)) !== 1100) throw new Error('Desktop-Breite fehlt');
+await page.screenshot({ path: `${out}/30_html_desktop.png` });
+await page.click('[data-pv="code"]');
+if (!(await page.locator('#previewStage pre').textContent()).startsWith('<!doctype html>')) throw new Error('Code fehlt');
+await page.screenshot({ path: `${out}/31_html_code.png` });
+await page.click('#previewSheet [data-close]');
+if (await page.locator('#previewStage iframe').count()) throw new Error('Vorschau läuft nach dem Schließen weiter');
+await page.click('[data-preview-code]');
+const code = await page.waitForSelector('#previewStage iframe').then((f) => f.contentFrame());
+await code.waitForFunction(() => document.querySelector('h1')?.textContent === 'Nur Code läuft');
+await page.click('#previewSheet [data-close]');
+
 await showNow('routine');
 await page.click('#openSettings');
 await tab('ablauf');

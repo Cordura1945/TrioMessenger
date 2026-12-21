@@ -1,6 +1,7 @@
 // Lokaler Testserver: echte Oberfläche + echter Chatraum, nur die KI-Antworten sind simuliert.
 // Aufruf: bun test/serve.js [port]
 import { iconPng, fontWoff } from '../src/icon.js';
+import { previewPage } from '../src/preview.js';
 import { UI_HTML } from '../src/ui.generated.js';
 import { newJob } from '../src/jobs.js';
 import { CHROME, selfSigned, startChrome } from './chrome.js';
@@ -47,6 +48,8 @@ Bun.serve({
     const url = new URL(req.url);
     if (url.pathname === '/ws') return server.upgrade(req) ? undefined : new Response('kein WS', { status: 400 });
     if (url.pathname.startsWith('/api/files') || url.pathname.startsWith('/files/')) return room.fetch(req);
+    if (/^\/vorschau\/[^/]+\/$/.test(url.pathname)) return previewPage();
+    if (url.pathname.startsWith('/vorschau/')) return room.fetch(req);
     if (url.pathname.startsWith('/connect/')) return room.fetch(req);
     if (url.pathname === '/') return new Response(UI_HTML, { headers: { 'content-type': 'text/html; charset=utf-8' } });
     if (url.pathname === '/font/bitter.woff') return new Response(fontWoff(), { headers: { 'content-type': 'font/woff' } });
@@ -78,6 +81,16 @@ Bun.serve({
     if (show === 'fremd') room.connections.begin({ service: 'https://mcp.beispiel.com/mcp', reason: 'Wetterdaten', chatId: 1, agentId: 'grok' });
     if (show === 'verbunden') room.connections.store.set('connection:gitlab', { id: 'gitlab', label: 'GitLab', host: 'gitlab.com', since: Date.now(), tokens: {} });
     if (show === 'auftrag') room.saveJob(1, { ...newJob({ goal: 'Sternen-Button in der App, getestet und im Arbeitsstand', agentId: 'claude' }), state: 'wartet', pr: 12, steps: 6, spent: 0.42, wakeAt: Date.now() + 9e5, until: Date.now() + 9e5 });
+    if (show === 'html') {
+      const bytes = (text) => new TextEncoder().encode(text);
+      const page = `<!doctype html><html lang="de"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="style.css"><title>Sterne zählen</title><h1>⭐ Sterne zählen</h1><p id="n">0 Sterne</p><button>Stern fangen</button><p><a href="https://example.com/">Mehr</a></p><img src="https://fremd.example.org/bild.png" alt=""><script>document.title = document.compatMode</script><script type="module" src="app.js"></script>`;
+      const script = `const show = () => { document.querySelector('#n').textContent = (localStorage.sterne || 0) + ' Sterne'; }; document.querySelector('button').onclick = () => { localStorage.setItem('sterne', Number(localStorage.getItem('sterne')) + 1); show(); }; show(); document.body.dataset.bereit = 'ja'; try { parent.document.title; document.body.dataset.zugriff = 'ja'; } catch { document.body.dataset.zugriff = 'nein'; }`;
+      return Promise.all([['sterne.html', page], ['style.css', 'body{font:18px system-ui;margin:0;padding:22px;background:linear-gradient(#1b2559,#3b2a72);color:#fff;min-height:100vh;box-sizing:border-box}button{font:600 18px system-ui;padding:14px 22px;border:0;border-radius:14px;background:#f5cd72;color:#223}a{color:#cfe}'], ['app.js', script]].map(([name, text]) => room.files.save({ name, mime: '', bytes: bytes(text), createdBy: 'claude' }))).then((files) => {
+        room.addMessage('claude', 'So geht es als Code:\n```html\n<!doctype html><h1 id="a">Nur Code</h1><script>a.textContent += " läuft"</script>\n```', 'chat', [], 1);
+        room.addMessage('claude', 'Hier ist das Spiel. Tipp auf „Ansehen“.', 'chat', files.map(({ id, name, mime, size }) => ({ id, name, mime, size })), 1);
+        return new Response('ok');
+      });
+    }
     if (show === 'hilfe') room.browser.open(1, 'claude', 'https://laden.example.com/').then(() => room.browser.handoff(1, 'claude', 'Bitte einmal anmelden')).catch(() => {});
     if (show === 'routine') room.addRoutine(1, { text: 'Prüf, ob die App läuft, und repariere sie, wenn nicht', at: '08:00' }, 'claude');
     return new Response('ok');

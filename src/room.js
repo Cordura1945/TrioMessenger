@@ -200,7 +200,7 @@ export class Room extends DurableObject {
       return Response.json({ ok: true, setup: !this.env.APP_PASSWORD && !this.passwordRecord(), files: this.files.info.storage });
     }
     if (url.pathname.startsWith('/api/files')) return this.fileApi(request, url);
-    if (url.pathname.startsWith('/files/')) return this.serveFile(request, url);
+    if (/^\/(files|vorschau)\//.test(url.pathname)) return this.serveFile(request, url);
     if (url.pathname.startsWith('/connect/') && request.method === 'GET') return this.connections.handle(url);
     if (request.headers.get('upgrade') !== 'websocket') return new Response('Erwarte WebSocket', { status: 426 });
     const [client, server] = Object.values(new WebSocketPair());
@@ -379,10 +379,17 @@ export class Room extends DurableObject {
     }
   }
 
-  /** GET /files/{id}/{name} – die zufällige ID (128 Bit) ist der Schlüssel. HTML läuft abgeschottet (CSP sandbox). */
+  /**
+   * GET /files/{id}/{name} – die zufällige ID (128 Bit) ist der Schlüssel. HTML läuft abgeschottet (CSP sandbox).
+   * Bindet eine HTML-Seite weitere Dateien ein (style.css), kommen die aus derselben Nachricht.
+   */
   async serveFile(request, url) {
-    const id = url.pathname.split('/')[2];
-    const meta = this.files.meta(id);
+    const [, area, firstId, ...path] = url.pathname.split('/');
+    const first = this.files.meta(firstId);
+    const name = safeDecode(path.at(-1) || '');
+    const part = first && name && name !== first.name ? this.#attachedWith(firstId, name) : null;
+    const meta = part || (area === 'files' ? first : null);
+    const id = meta?.id;
     if (!meta) return new Response('Nicht gefunden', { status: 404 });
     const range = parseRange(request.headers.get('range'), meta.size);
     if (range === 'invalid') return new Response(null, { status: 416, headers: { 'content-range': `bytes */${meta.size}` } });
@@ -396,10 +403,22 @@ export class Room extends DurableObject {
       'cache-control': 'private, max-age=31536000, immutable',
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
-      'content-security-policy': 'sandbox allow-scripts allow-popups allow-forms allow-modals',
+      // Die kleine Vorschau im Chat lädt von selbst: ohne Skripte und ohne Verbindung nach draußen.
+      'content-security-policy': url.searchParams.has('klein')
+        ? `sandbox; default-src 'none'; img-src data: ${url.origin}; style-src 'unsafe-inline' ${url.origin}; font-src data:`
+        : 'sandbox allow-scripts allow-popups allow-forms allow-modals',
     };
+    // Die Vorschau hat keine eigene Herkunft („null“); Skript-Module brauchen dafür eine Erlaubnis.
+    if (part && request.headers.get('origin') === 'null') headers['access-control-allow-origin'] = 'null';
     if (range) headers['content-range'] = `bytes ${opened.start}-${opened.end}/${meta.size}`;
     return new Response(request.method === 'HEAD' ? null : opened.body, { status: range ? 206 : 200, headers });
+  }
+
+  /** Datei mit diesem Namen aus derselben Nachricht. */
+  #attachedWith(id, name) {
+    const row = this.sql.exec('SELECT files FROM messages WHERE instr(files, ?) LIMIT 1', JSON.stringify(id)).toArray()[0];
+    const hit = parseFiles(row?.files).find((f) => f.name === name);
+    return hit ? this.files.meta(hit.id) : null;
   }
 
   /** Nur fertige, vom Menschen hochgeladene Dateien dürfen an eine Nachricht. */
@@ -1546,7 +1565,9 @@ export class Room extends DurableObject {
     const opened = { items: [], parts: [] };
     const toolContext = {
       client,
-      attach: async (f) => {
+      attach: async (f, { replace = false } = {}) => {
+        const old = replace ? outFiles.findIndex((x) => x.name === f.filename) : -1;
+        if (old >= 0) await this.files.remove(outFiles.splice(old, 1)[0].id);
         const ref = fileRef(await this.files.save({ name: f.filename, mime: f.mimeType, bytes: f.bytes, createdBy: agentId }));
         outFiles.push(ref);
         return ref;
@@ -2027,7 +2048,7 @@ export function approvalCategory(card, approvals = DEFAULT_APPROVALS, plan = {})
   if (card.name === 'browser_handoff') return 'auto'; // zeigt eine eigene Karte
   if (card.name.startsWith('browser_')) return plan.read || plan.granted ? 'auto' : approvals.browser;
   // connect_request zeigt eine eigene Karte, Aufträge ändern nur den Ablauf im Chat.
-  if (/^(job|routine)_/.test(card.name) || card.name === 'connect_request') return 'auto';
+  if (/^(job|routine)_/.test(card.name) || ['connect_request', 'file_create'].includes(card.name)) return 'auto';
   return 'ask';
 }
 
@@ -2125,6 +2146,14 @@ function parseFiles(raw) {
     return Array.isArray(files) ? files : [];
   } catch {
     return [];
+  }
+}
+
+function safeDecode(text) {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return '';
   }
 }
 

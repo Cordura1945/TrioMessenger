@@ -139,6 +139,7 @@ mark{background:color-mix(in srgb,var(--accent) 45%,transparent);color:inherit;b
 .code{margin:6px 0;border-radius:11px;background:var(--code-bg);overflow:hidden;border:1px solid var(--line)}
 .me .code{border-color:transparent}
 .codehead{display:flex;align-items:center;justify-content:space-between;padding:4px 6px 4px 10px;font-size:11.5px;color:var(--muted);border-bottom:1px solid var(--line)}
+.codehead span{flex:1}
 .codehead button{border:0;background:none;color:var(--link);font-size:12.5px;padding:3px 6px;border-radius:6px}
 .codehead button:active{background:var(--panel2)}
 .bubble pre{margin:0;padding:8px 10px;overflow-x:auto;font-size:13px;line-height:1.4;-webkit-user-select:text;user-select:text;color:var(--text)}
@@ -188,6 +189,26 @@ mark{background:color-mix(in srgb,var(--accent) 45%,transparent);color:inherit;b
 .filecard b{display:block;font-weight:600;font-size:14.5px;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:200px}
 .filecard small{display:block;font-size:12px;opacity:.7}
 .filecard.gone{opacity:.55}
+.htmlcard{width:min(280px,100%);border-radius:14px;overflow:hidden;border:1px solid var(--line);background:color-mix(in srgb,var(--text) 7%,transparent);cursor:pointer}
+.htmlcard:active{filter:brightness(.94)}
+.hthumb{display:block;height:180px;overflow:hidden;background:#fff;border-bottom:1px solid var(--line)}
+.hthumb iframe{width:390px;height:251px;border:0;transform:scale(.7180);transform-origin:0 0;pointer-events:none;display:block}
+.hfoot{display:flex;align-items:center;gap:10px;padding:8px 10px}
+.hfoot .ficon{font-size:20px}
+.hfoot span{min-width:0;flex:1}
+.hfoot .ficon{flex:none}
+.hfoot b{display:block;font-weight:600;font-size:14.5px;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hfoot small{display:block;font-size:12px;opacity:.7}
+.hfoot em{font-style:normal;font-weight:600;font-size:13.5px;color:var(--link)}
+.me .hfoot em{color:inherit;text-decoration:underline}
+#previewSheet .panel{height:96%;max-height:96%}
+#previewSheet h2{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:18px;margin-right:10px}
+.pvbar{display:flex;gap:8px;align-items:center;padding:0 12px 10px}
+.pvbar .tabbar{flex:1;margin:0;position:static}
+.pvbar>button,.pvbar>a{padding:9px 12px;font-size:14px;flex:none;text-decoration:none}
+#previewStage{flex:1;min-height:0;overflow:hidden;background:#fff;position:relative}
+#previewStage iframe{border:0;width:100%;height:100%;display:block;transform-origin:0 0}
+#previewStage pre{margin:0;height:100%;overflow:auto;padding:12px 14px calc(env(safe-area-inset-bottom) + 14px);background:var(--code-bg);color:var(--text);font:12.5px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;box-sizing:border-box;-webkit-user-select:text;user-select:text}
 .meta.static{position:static;display:block;text-align:right;margin-top:2px}
 
 /* Eingabe */
@@ -428,6 +449,14 @@ table.usage td:first-child,table.usage th:first-child{text-align:left}
     </div>
   </div>
 
+  <div class="sheet" id="previewSheet" hidden>
+    <div class="panel" role="dialog" aria-modal="true" aria-labelledby="previewTitle">
+      <div class="panel-head"><h2 id="previewTitle"></h2><button class="secondary" data-close>Fertig</button></div>
+      <div class="pvbar"><div class="tabbar" role="tablist"><button type="button" role="tab" data-pv="seite">Vorschau</button><button type="button" role="tab" data-pv="code">Code</button></div><button class="secondary" type="button" id="previewWide"></button><button class="secondary" type="button" id="previewReload" aria-label="Neu laden">↻</button><button class="secondary" type="button" id="previewCopy">Kopieren</button><a class="secondary" id="previewShare" target="_blank" rel="noopener">Teilen</a></div>
+      <div id="previewStage"></div>
+    </div>
+  </div>
+
   <div class="sheet" id="contextSheet" hidden>
     <div class="panel" role="dialog" aria-modal="true" aria-labelledby="contextTitle">
       <div class="panel-head"><h2 id="contextTitle">Was sieht die KI?</h2><button class="secondary" data-close>Zurück</button></div>
@@ -598,7 +627,8 @@ function render(text) {
   for (let k = 0; k < parts.length; k += 2) {
     if ((k / 2) % 2 === 0) { out += blocks(parts[k]); continue; }
     const lang = (parts[k - 1] || '').trim();
-    out += `<div class="code"><div class="codehead"><span>${esc(lang || 'Code')}</span><button type="button" data-copy>Kopieren</button></div><pre><code>${esc(parts[k].replace(/\n$/, ''))}</code></pre></div>`;
+    const html = /^(html?|svg)$/i.test(lang) || /^\s*<(!doctype html|html|svg)\b/i.test(parts[k]);
+    out += `<div class="code"><div class="codehead"><span>${esc(lang || 'Code')}</span>${html ? '<button type="button" data-preview-code>Vorschau</button>' : ''}<button type="button" data-copy>Kopieren</button></div><pre><code>${esc(parts[k].replace(/\n$/, ''))}</code></pre></div>`;
   }
   return out;
 }
@@ -947,17 +977,31 @@ function renderList(forceScroll) {
       : 'Noch keine KI in diesem Chat. Tippe oben auf den Namen, um jemanden dazuzuholen.'}</p><div class="qrow">${members.length ? QUICK.slice(0, 3).map((q, i) => `<button class="qbtn" type="button" data-quick="${i}">${q.icon} ${esc(q.label)}</button>`).join('') : ''}</div></div>`;
     return;
   }
-  let html = '';
+  const rows = [];
   let lastDay = '';
   items.forEach((m, i) => {
     const day = new Date(m.ts).toDateString();
-    if (day !== lastDay) { html += `<div class="day">${esc(dayLabel(m.ts))}</div>`; lastDay = day; }
-    if (m.kind !== 'chat') { html += `<div class="event ${m.kind === 'error' ? 'error' : ''}">${inline(m.text)}</div>`; return; }
-    html += bubbleHtml(m, !sameGroup(items[i - 1], m), !sameGroup(m, items[i + 1]));
+    if (day !== lastDay) { rows.push([`tag ${day}`, `<div class="day">${esc(dayLabel(m.ts))}</div>`]); lastDay = day; }
+    const key = m.id ? `m${m.id}` : `neu ${m.author}`;
+    rows.push([key, m.kind === 'chat' ? bubbleHtml(m, !sameGroup(items[i - 1], m), !sameGroup(m, items[i + 1])) : `<div class="event ${m.kind === 'error' ? 'error' : ''}">${inline(m.text)}</div>`]);
   });
-  list.innerHTML = html;
+  patchList(list, rows);
   if (stick) { list.scrollTop = list.scrollHeight; state.stick = true; }
   $('toBottom').hidden = nearBottom();
+}
+/** Tauscht nur die Zeilen aus, die sich geändert haben. Sonst lüden Bilder und Vorschauen bei jedem Zeichen neu. */
+function patchList(list, rows) {
+  const keys = new Set(rows.map(([key]) => key));
+  let node = list.firstChild;
+  for (const [key, html] of rows) {
+    while (node && !keys.has(node.rowKey)) { const gone = node; node = node.nextSibling; gone.remove(); }
+    if (node?.rowKey === key && node.rowHtml === html) { node = node.nextSibling; continue; }
+    const box = document.createElement('template');
+    box.innerHTML = html;
+    const fresh = Object.assign(box.content.firstElementChild, { rowKey: key, rowHtml: html });
+    if (node?.rowKey === key) { node.replaceWith(fresh); node = fresh.nextSibling; } else list.insertBefore(fresh, node);
+  }
+  while (node) { const gone = node; node = node.nextSibling; gone.remove(); }
 }
 const FILE_ICONS = [
   [/pdf/, '📕'], [/sheet|excel|csv/, '📊'], [/word|document/, '📝'], [/presentation|powerpoint/, '📽'],
@@ -1041,6 +1085,8 @@ function filesHtml(files) {
     if (/^image\/(png|jpe?g|gif|webp|svg\+xml|heic)$/.test(f.mime)) return `<a href="${url}" target="_blank" rel="noopener"><img class="media" src="${url}" alt="${esc(f.name)}" loading="lazy"></a>`;
     if (/^video\//.test(f.mime)) return `<video class="media" src="${url}" controls playsinline preload="metadata"></video>`;
     if (/^audio\//.test(f.mime)) return `<audio src="${url}" controls preload="metadata"></audio>`;
+    // Kleine Vorschau ohne Skripte; die richtige öffnet sich beim Antippen.
+    if (f.mime === 'text/html') return `<div class="htmlcard" role="button" tabindex="0" data-preview-file="${esc(f.id)}" aria-label="${esc(f.name)} ansehen"><span class="hthumb"><iframe src="${url}?klein" sandbox="" loading="lazy" scrolling="no" tabindex="-1" aria-hidden="true"></iframe></span><span class="hfoot"><span class="ficon">🌐</span><span><b>${esc(f.name)}</b><small>${formatBytes(f.size)}</small></span><em>Ansehen</em></span></div>`;
     const icon = (FILE_ICONS.find(([re]) => re.test(f.mime)) || [null, '📎'])[1];
     return `<a class="filecard" href="${url}" target="_blank" rel="noopener"><span class="ficon">${icon}</span><span><b>${esc(f.name)}</b><small>${formatBytes(f.size)}</small></span></a>`;
   }).join('') + '</div>';
@@ -1080,6 +1126,8 @@ function updateNewBadge() { $('newBadge').hidden = !state.unseen; $('newBadge').
 ['load', 'loadedmetadata'].forEach((type) => $('list').addEventListener(type, (e) => {
   if (state.stick && /^(IMG|VIDEO)$/.test(e.target.tagName)) $('list').scrollTop = $('list').scrollHeight;
 }, true));
+// Auch wenn unten Karten dazukommen und der Verlauf dadurch kleiner wird.
+new ResizeObserver(() => { if (state.stick) $('list').scrollTop = $('list').scrollHeight; }).observe($('list'));
 $('list').addEventListener('scroll', () => {
   const near = nearBottom();
   state.stick = near;
@@ -1154,6 +1202,10 @@ $('list').addEventListener('click', async (e) => {
     try { await navigator.clipboard.writeText(code); copy.textContent = 'Kopiert'; native({ type: 'haptic', style: 'light' }); setTimeout(() => { copy.textContent = 'Kopieren'; }, 1400); } catch { banner('Kopieren nicht möglich.', true); }
     return;
   }
+  const code = e.target.closest('[data-preview-code]');
+  if (code) return openHtml({ name: 'Vorschau', html: code.closest('.code').querySelector('code').textContent });
+  const file = e.target.closest('[data-preview-file]');
+  if (file) return openHtmlFile(file.dataset.previewFile);
   const star = e.target.closest('[data-star]');
   if (star) return insertMention(mentionWord(star.dataset.star));
   const quick = e.target.closest('[data-quick]');
@@ -1325,6 +1377,61 @@ function renderJob() {
 $('jobBar').onclick = (e) => {
   if (e.target.id === 'jobStop' && confirm('Auftrag beenden? Was schon erledigt ist, bleibt.')) send({ type: 'stop', chatId: state.chatId });
 };
+
+// ---------- Vorschau von HTML (Dateien und Codeblöcke), siehe src/preview.js
+const preview = { name: '', html: '', id: null, mode: 'seite', wide: false, sent: false };
+const WIDE = 1100;
+async function openHtmlFile(id) {
+  const f = state.messages.flatMap((m) => m.files || []).find((x) => x.id === id);
+  if (!f) return;
+  const html = await fetch(fileUrl(f)).then((r) => (r.ok ? r.text() : null)).catch(() => null);
+  if (html === null) { banner('Die Datei lässt sich gerade nicht laden.', true); setTimeout(() => banner(''), 2500); return; }
+  openHtml({ name: f.name, html, id });
+}
+function openHtml({ name, html, id = null }) {
+  Object.assign(preview, { name, html, id, mode: 'seite', wide: false });
+  $('previewTitle').textContent = name;
+  openSheet('previewSheet');
+  renderHtml();
+}
+function renderHtml() {
+  const page = preview.mode === 'seite';
+  document.querySelectorAll('[data-pv]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.pv === preview.mode)));
+  $('previewWide').hidden = $('previewReload').hidden = !page;
+  $('previewWide').textContent = preview.wide ? 'Handy' : 'Desktop';
+  $('previewCopy').hidden = page;
+  $('previewShare').hidden = !preview.id;
+  if (preview.id) $('previewShare').href = `/files/${encodeURIComponent(preview.id)}/${encodeURIComponent(preview.name)}`;
+  const stage = $('previewStage');
+  if (!page) { const pre = document.createElement('pre'); pre.textContent = preview.html; return stage.replaceChildren(pre); }
+  const frame = document.createElement('iframe');
+  frame.title = `Vorschau von ${preview.name}`;
+  frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock');
+  frame.src = `/vorschau/${encodeURIComponent(preview.id || 'code')}/`;
+  preview.sent = false;
+  stage.replaceChildren(frame);
+  fitHtml();
+}
+/** Desktop: Die Seite bekommt eine breite Fläche und wird verkleinert gezeigt. */
+function fitHtml() {
+  const stage = $('previewStage');
+  const frame = stage.querySelector('iframe');
+  if (!frame) return;
+  const scale = preview.wide ? Math.min(1, stage.clientWidth / WIDE) : 1;
+  frame.style.cssText = scale < 1 ? `width:${WIDE}px;height:${Math.ceil(stage.clientHeight / scale)}px;transform:scale(${scale})` : '';
+}
+addEventListener('message', (e) => {
+  const frame = $('previewStage').querySelector('iframe');
+  if (e.data !== 'vorschau-bereit' || !frame || e.source !== frame.contentWindow || preview.sent) return;
+  preview.sent = true;
+  frame.contentWindow.postMessage({ vorschau: preview.html }, '*');
+});
+addEventListener('resize', fitHtml);
+$('previewSheet').addEventListener('click', (e) => { const b = e.target.closest('[data-pv]'); if (b && b.dataset.pv !== preview.mode) { preview.mode = b.dataset.pv; renderHtml(); } });
+$('previewWide').onclick = () => { preview.wide = !preview.wide; $('previewWide').textContent = preview.wide ? 'Handy' : 'Desktop'; fitHtml(); };
+$('previewReload').onclick = renderHtml;
+$('previewCopy').onclick = async () => { try { await navigator.clipboard.writeText(preview.html); $('previewCopy').textContent = 'Kopiert'; setTimeout(() => { $('previewCopy').textContent = 'Kopieren'; }, 1400); } catch { banner('Kopieren nicht möglich.', true); } };
+$('list').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches?.('[data-preview-file]')) openHtmlFile(e.target.dataset.previewFile); });
 
 // ---------- Gemeinsames Browserfenster
 const hostOf = (url) => { try { return new URL(url).host || 'leere Seite'; } catch { return 'leere Seite'; } };
@@ -1663,6 +1770,7 @@ $('composer').onsubmit = (e) => {
 function openSheet(id) { $(id).hidden = false; }
 function closeSheet(id) {
   $(id).hidden = true;
+  if (id === 'previewSheet') $('previewStage').replaceChildren(); // beendet Skripte und Ton
   if (id === 'browserSheet') { $('browserText').value = ''; onBrowserField(''); watchBrowser(false); }
   if (id === 'actionSheet') { state.actionFor = null; document.querySelectorAll('.bubble.pressed').forEach((b) => b.classList.remove('pressed')); }
 }

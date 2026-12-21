@@ -18,7 +18,7 @@ Gilt für alle, die hier Code schreiben: Florian (Projektleitung), Claude, ChatG
 | Bereich | Dateien | Zuständig |
 |---|---|---|
 | Gemeinsame Schnittstellen | `src/ai/client.js`, `src/ai/http.js`, `src/ai/registry.js`, `src/auth/credentials.js`, `src/auth/providers.js` | Claude – Änderungen nur abwärtskompatibel und nach Absprache im Issue |
-| Chatraum, Ablauf, Oberfläche | `src/room.js`, `src/team.js`, `src/settings.js`, `src/projects.js`, `src/jobs.js`, `src/connections.js`, `src/mcp.js`, `src/browser.js`, `src/routines.js`, `src/prompt.js`, `src/office.js`, `src/worker.js`, `src/files.js`, `src/ui/`, `src/tools/` | Claude |
+| Chatraum, Ablauf, Oberfläche | `src/room.js`, `src/team.js`, `src/settings.js`, `src/projects.js`, `src/jobs.js`, `src/connections.js`, `src/mcp.js`, `src/browser.js`, `src/routines.js`, `src/prompt.js`, `src/office.js`, `src/worker.js`, `src/files.js`, `src/preview.js`, `src/ui/`, `src/tools/` | Claude |
 | Claude-Provider | `src/ai/anthropic.js` | Claude |
 | OpenAI/ChatGPT-Provider | `src/ai/openai.js` (neu), `src/auth/openai-oauth.js` (neu), `test/openai.test.js` (neu) | ChatGPT |
 | Responses-Client (geteilt von ChatGPT und Grok) | `src/ai/openai-responses.js` | ChatGPT und Claude – nur neue Optionen, Verhalten für Grok bleibt gleich |

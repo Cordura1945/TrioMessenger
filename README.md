@@ -23,6 +23,7 @@ src/
   connections.js            Zugänge zu Diensten per Karte (GitHub, Cloudflare, GitLab …)
   browser.js                Gemeinsames Browserfenster (Chrome bei Cloudflare, ein Tab je Chat)
   routines.js               Was Trio von selbst beginnt: Zeitplan und Test-Wächter
+  preview.js                Abgeschotteter Rahmen für die HTML-Vorschau
   mcp.js                    Anmeldung und Werkzeuge von Diensten über MCP
   settings.js               Standardwerte, Grenzen, Prüfung, Umstellung alter Stände
   office.js                 Text aus Word, Excel und PowerPoint
@@ -46,7 +47,7 @@ src/
     tasks.js                Aufgaben-Board
     github.js               Repo lesen, Tests, Pull Requests öffnen, zusammenführen, live stellen
     repo-search.js          Textsuche im ganzen Repo
-    files.js                Anhänge aus dem Chat öffnen (auch ältere Bilder)
+    files.js                Anhänge öffnen (auch ältere Bilder), Dateien schicken
     projects.js             Aus einem Chat ein Projekt machen
     browser.js              Webseiten öffnen, bedienen, ansehen, um Hilfe bitten
     services.js             Zugang anfordern, verbundene Dienste benutzen
@@ -139,6 +140,14 @@ Vorher klären, ob der Anbieter diese Nutzung erlaubt.
 - „Prüf jeden Morgen um 8, ob die App läuft“: Trio beginnt den Auftrag dann von selbst.
 - „Beobachte die Tests“: Trio sieht alle 20 Minuten nach (kostet nichts) und weckt erst bei Rot eine KI.
 - Eine Tagesgrenze in Dollar verhindert, dass Routinen unbemerkt Geld ausgeben.
+
+## HTML-Vorschau
+
+- HTML-Dateien zeigen im Chat eine kleine Vorschau. Antippen öffnet sie groß zum Ausprobieren, mit Handy- und
+  Desktop-Breite, Code und Teilen. HTML-Codeblöcke haben dafür einen Knopf „Vorschau“.
+- Die KIs schicken Seiten mit `file_create`. Dateien derselben Nachricht (`style.css`, `app.js`) werden mitgeladen.
+- Die Vorschau ist abgeschottet: kein Zugriff auf Chat oder Anmeldung. Gespeichertes (`localStorage`) gilt nur, solange
+  sie offen ist. Die kleine Vorschau führt keine Skripte aus und lädt nichts von fremden Servern.
 
 ## Gemeinsames Browserfenster
 
