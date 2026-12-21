@@ -207,7 +207,14 @@ footer{padding:6px 8px calc(env(safe-area-inset-bottom) + 6px);background:var(--
 .approval summary{font-size:12.5px;color:var(--muted)}
 .approval pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px ui-monospace,Menlo,monospace;background:var(--code-bg);border-radius:8px;padding:8px;max-height:220px;overflow:auto;margin:6px 0 0}
 .approval .abtn{display:flex;gap:8px;margin-top:9px}
-.approval .abtn button{flex:1;padding:9px 10px;font-size:15px}
+.approval .abtn button,.approval .abtn a{flex:1;padding:9px 10px;font-size:15px}
+.approval .abtn a{text-align:center;text-decoration:none}
+#jobBar{display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:8px 8px 8px 12px;margin-bottom:8px;font-size:13.5px;line-height:1.3}
+#jobBar[hidden]{display:none}
+#jobBar div{flex:1;min-width:0}
+#jobBar b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+#jobBar small{color:var(--muted);font-size:12.5px}
+#jobBar button{padding:7px 12px;font-size:13.5px}
 #pending{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 8px 46px;scrollbar-width:none}
 #pending::-webkit-scrollbar{display:none}
 .pend{position:relative;flex:none;width:78px;height:78px;border-radius:12px;background:var(--panel2);overflow:hidden;border:1px solid var(--line);display:flex;flex-direction:column;justify-content:flex-end}
@@ -230,8 +237,8 @@ footer{padding:6px 8px calc(env(safe-area-inset-bottom) + 6px);background:var(--
 .attach{width:38px;height:40px;border-radius:50%;border:0;background:none;color:var(--muted);display:grid;place-items:center;flex:none;padding:0}
 .attach svg{width:25px;height:25px}
 .attach:active{color:var(--accent)}
-.field-wrap{flex:1;display:flex;align-items:flex-end;background:var(--panel2);border-radius:21px;padding:0 14px;min-height:40px;border:1px solid var(--line);margin-left:2px}
-.composer textarea{flex:1;border:0;background:none;resize:none;outline:none;font-size:16.5px;line-height:1.35;max-height:150px;padding:9px 0}
+.field-wrap{flex:1;min-width:0;display:flex;align-items:flex-end;background:var(--panel2);border-radius:21px;padding:0 14px;min-height:40px;border:1px solid var(--line);margin-left:2px}
+.composer textarea{flex:1;min-width:0;border:0;background:none;resize:none;outline:none;font-size:16.5px;line-height:1.35;max-height:150px;padding:9px 0}
 .composer textarea::placeholder{color:var(--faint)}
 .send{width:40px;height:40px;margin-left:4px;border-radius:50%;border:0;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;flex:none;transition:opacity .15s,transform .15s}
 .send:active{transform:scale(.92)}
@@ -354,6 +361,7 @@ table.usage td:first-child,table.usage th:first-child{text-align:left}
     <footer>
       <div id="mentionBox" class="popover" hidden></div>
       <div id="quickBox" class="popover" hidden></div>
+      <div id="jobBar" hidden></div>
       <div id="approvals" hidden></div>
       <div id="pending" hidden></div>
       <div class="chips" id="chips"></div>
@@ -488,7 +496,7 @@ const state = {
   messages: [], tasks: [], settings: null, agents: {}, order: [], credentials: {}, usage: {},
   busy: false, typing: [], drafts: {}, models: {}, replyTo: null, actionFor: null, unseen: 0,
   fileInfo: null, pending: [], deleted: new Set(), activity: {}, fileList: null,
-  login: {}, grokPoll: null, approvals: [],
+  login: {}, grokPoll: null, approvals: [], connects: [], connections: [], services: [], jobs: [],
   chats: [], chatId: Number(load('trio.chat')) || null, messagesByChat: {}, runsByChat: {}, unread: {},
   lastSpeaker: {}, search: '', memory: [], projects: [], openSteps: new Set(), openAgents: null, settingsTab: 'team',
 };
@@ -640,7 +648,7 @@ function onMessage(m) {
       state.messagesByChat = {};
       state.runsByChat = {};
       for (const [id, r] of Object.entries(m.runs || {})) Object.assign(runOf(Number(id)), { busy: r.busy, typing: r.typing });
-      Object.assign(state, { messages: m.messages, tasks: m.tasks, memory: m.memory || [], projects: m.projects || [], busy: m.busy, typing: m.typing, drafts: {}, fileInfo: m.files || null, approvals: m.approvals || [] });
+      Object.assign(state, { messages: m.messages, tasks: m.tasks, memory: m.memory || [], projects: m.projects || [], busy: m.busy, typing: m.typing, drafts: {}, fileInfo: m.files || null, approvals: m.approvals || [], connects: m.connects || [], connections: m.connections || [], services: m.services || [], jobs: m.jobs || [] });
       renderApprovals();
       if (m.grokLogin) { onGrokLogin(m.grokLogin); setTimeout(() => grokPollTick(true), 300); }
       $('attachBtn').hidden = !state.fileInfo;
@@ -677,6 +685,15 @@ function onMessage(m) {
       if (!state.approvals.some((a) => a.id === m.card.id)) state.approvals.push(m.card);
       native({ type: 'haptic', style: 'heavy' });
       return renderApprovals();
+    case 'connections': {
+      const more = m.connects.length > state.connects.length;
+      Object.assign(state, { connects: m.connects, connections: m.connections });
+      if (more) native({ type: 'haptic', style: 'heavy' });
+      renderApprovals();
+      if (!$('settingsSheet').hidden) renderSettings();
+      return;
+    }
+    case 'jobs': state.jobs = m.jobs; return renderJob();
     case 'approval_done': state.approvals = state.approvals.filter((a) => a.id !== m.id); return renderApprovals();
     case 'chats':
       state.chats = m.chats;
@@ -733,7 +750,7 @@ $('loginForm').onsubmit = (e) => {
 function showChat() { $('login').hidden = true; $('chat').hidden = false; }
 
 // ---------- Darstellung
-function renderAll() { renderTabs(); renderHeader(); renderChips(); updatePlaceholder(); updateSend(); renderList(true); renderTasks(); }
+function renderAll() { renderTabs(); renderHeader(); renderChips(); updatePlaceholder(); updateSend(); renderList(true); renderTasks(); renderJob(); }
 
 // ---------- Chats als Tabs
 function renderTabs() {
@@ -756,7 +773,7 @@ function switchChat(id) {
   hideMentions();
   if (!$('searchBar').hidden) { $('searchBar').hidden = true; state.search = ''; }
   if (!state.messagesByChat[id]) send({ type: 'open_chat', chatId: id });
-  renderTabs(); renderHeader(); renderChips(); updatePlaceholder(); updateSend(); renderList(true);
+  renderTabs(); renderHeader(); renderChips(); updatePlaceholder(); updateSend(); renderList(true); renderJob();
 }
 $('tabs').onclick = (e) => {
   if (e.target.closest('[data-chat-new]')) return openChatSheet(null);
@@ -1198,10 +1215,19 @@ function updateSend() {
 }
 
 // ---------- Freigaben
+function connectCard(c) {
+  const color = COLORS[c.agentId] || OTHER;
+  const chat = state.chats.length > 1 && c.chatName ? `Chat: ${esc(c.chatName)} · ` : '';
+  const what = c.who ? `<b style="color:${color.fg}">🔗 ${esc(c.who)}</b> braucht ${c.more ? 'mehr Rechte bei' : 'Zugang zu'} <b>${esc(c.label)}</b>${c.reason ? `: ${esc(c.reason)}` : ''}` : `<b>🔗 ${esc(c.label)}</b> ${c.more ? 'anpassen' : 'verbinden'}`;
+  return `<div class="approval">
+    <div class="atext">${what}<small>${chat}${c.known ? `${esc(c.can)}. Du bestätigst direkt bei ${esc(c.label)}.` : `⚠️ Trio kennt diesen Dienst nicht. Nimm nur an, wenn du ${esc(c.host)} vertraust.`}</small></div>
+    <div class="abtn"><button class="secondary" type="button" data-refuse="${esc(c.id)}">Ablehnen</button><a class="primary" href="${esc(c.url)}" target="_blank" rel="noopener" data-accept="${esc(c.id)}">Annehmen</a></div>
+  </div>`;
+}
 function renderApprovals() {
   const box = $('approvals');
-  box.hidden = !state.approvals.length;
-  box.innerHTML = state.approvals.map((a) => {
+  box.hidden = !state.approvals.length && !state.connects.length;
+  box.innerHTML = state.connects.map(connectCard).join('') + state.approvals.map((a) => {
     const c = COLORS[a.agentId] || OTHER;
     const cost = a.paid ? ` · Kosten: ${a.cost == null ? 'unbekannt' : `ca. ${a.cost} ${esc(a.currency)}`}` : '';
     return `<div class="approval">
@@ -1211,11 +1237,38 @@ function renderApprovals() {
     </div>`;
   }).join('');
 }
+/** Zugangskarten gibt es über dem Eingabefeld und in den Einstellungen. */
+function onConnectClick(e) {
+  const refuse = e.target.closest('[data-refuse]');
+  if (refuse) { refuse.disabled = true; send({ type: 'connect_refuse', id: refuse.dataset.refuse }); return true; }
+  const accept = e.target.closest('[data-accept]');
+  if (!accept) return false;
+  // In der iPhone-App im Anmeldefenster statt in Safari: Es schließt sich danach von selbst.
+  if ((window.TRIO_NATIVE?.features || []).includes('oauth')) {
+    e.preventDefault();
+    state.connecting = true;
+    native({ type: 'oauth', url: `${accept.href}&app=1`, port: 1455, path: '/auth/callback' });
+  }
+  return true;
+}
 $('approvals').onclick = (e) => {
+  if (onConnectClick(e)) return;
   const b = e.target.closest('[data-decide]');
   if (!b) return;
   b.disabled = true;
   send({ type: 'approval_decide', id: b.dataset.decide, allow: b.dataset.allow === '1' });
+};
+
+// ---------- Auftrag
+function renderJob() {
+  const job = state.jobs.find((j) => j.chatId === state.chatId);
+  $('jobBar').hidden = !job;
+  if (!job) return;
+  const status = { 'läuft': 'läuft', frage: 'wartet auf deine Antwort', pause: 'angehalten, schreib „weiter“', wartet: job.pr ? `wartet auf die Tests von PR #${job.pr}` : `geht weiter um ${time(job.wakeAt)}` }[job.state];
+  $('jobBar').innerHTML = `<div><b>🎯 ${esc(job.goal)}</b><small>${status}${job.steps ? ` · ${job.steps} ${job.steps === 1 ? 'Schritt' : 'Schritte'}` : ''}${job.spent ? ` · ≈ ${job.spent.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $` : ''}${job.note ? `<br>${esc(job.note)}` : ''}</small></div><button type="button" class="secondary" id="jobStop">Beenden</button>`;
+}
+$('jobBar').onclick = (e) => {
+  if (e.target.id === 'jobStop' && confirm('Auftrag beenden? Was schon erledigt ist, bleibt.')) send({ type: 'stop', chatId: state.chatId });
 };
 
 // ---------- Anhänge
@@ -1532,9 +1585,26 @@ function approvalsCard() {
     <label class="lbl">Vor KI-Antworten</label>${sel('providerRequests', [['never', 'Nie fragen (empfohlen)'], ['turn', 'Einmal pro Antwort fragen'], ['always', 'Vor jeder Anfrage fragen (auch Werkzeug-Runden, Dateien)']])}
     <label class="lbl">Aufgaben anlegen und ändern</label>${sel('tasks', autoAsk)}
     <label class="lbl">Gedächtnis speichern</label>${sel('memory', autoAsk)}
-    <label class="lbl">GitHub-Änderungen (Pull Requests)</label>${sel('github', [['ask', 'Jedes Mal fragen'], ['auto', 'Automatisch erlauben']])}
+    <label class="lbl">Projekte und Pull Requests auf GitHub</label>${sel('github', autoAsk)}
+    <label class="lbl">Live stellen (in den Haupt-Branch)</label>${sel('live', [['ask', 'Jedes Mal fragen (empfohlen)'], ['auto', 'Automatisch, wenn die Tests grün sind']])}
+    <label class="lbl">Änderungen bei Cloudflare, GitLab und anderen Diensten</label>${sel('services', [['ask', 'Einmal pro Auftrag fragen (empfohlen)'], ['auto', 'Automatisch erlauben']])}
     <label class="lbl">Kostenpflichtige Extras</label>${sel('paid', [['ask', 'Jedes Mal fragen'], ['auto', 'Automatisch erlauben']])}
-    <div class="hint">Gefragt wird mit einer Karte über dem Eingabefeld („Erlauben“ / „Ablehnen“). Ohne Antwort gilt nach 10 Minuten: abgelehnt. Auf den Hauptbranch schreiben die KIs nie.</div>
+    <div class="hint">Gefragt wird mit einer Karte über dem Eingabefeld („Erlauben“ / „Ablehnen“). Sie wartet eine Stunde. Immer gefragt wird vor neuen Zugängen, vor dem Löschen bei einem Dienst und bevor eine KI Abläufe (.github) oder die Regeln in AGENTS.md ändert.</div>
+  </div>`;
+}
+
+function connectionsCard() {
+  const free = state.services.filter((x) => !state.connections.some((c) => c.id === x.id) && !state.connects.some((c) => c.service === x.id));
+  const own = state.credentials?.github?.set;
+  return `<div class="card"><h3>Verbindungen <small>${state.connections.length || own ? '' : 'nicht nötig, aber möglich'}</small></h3>
+    ${state.connections.map((c) => `<div class="frow"><span>${esc(c.label)}<br><small>${esc(c.account || c.host)}, seit ${new Date(c.since).toLocaleDateString('de-DE')}</small></span><button class="secondary" type="button" data-disconnect="${esc(c.id)}">Trennen</button></div>`).join('')}
+    ${state.connects.map(connectCard).join('')}
+    ${free.length ? `<label class="lbl">Dienst verbinden</label><div class="inline"><select class="field" id="connectService">${free.map((x) => `<option value="${x.id}">${esc(x.label)}: ${esc(x.can)}</option>`).join('')}</select><button class="secondary" type="button" id="connectAdd">Verbinden</button></div>` : ''}
+    <div class="hint">Braucht eine KI einen Zugang, fragt sie im Chat mit einer Karte. Du tippst auf „Annehmen“ und bestätigst beim Dienst. Die KIs sehen den Schlüssel nie. Im Code ändern sie nur das Repository des Projekts, zu dem der Chat gehört.</div>
+    <details class="agent-more"${own ? ' open' : ''}><summary>GitHub mit eigenem Token statt Verbindung</summary>
+      ${credentialBlock('github', 'Zugangs-Token', 'github_pat_…', 'https://github.com/settings/personal-access-tokens/new', false)}
+      <div class="hint">Nur nötig, wenn das Verbinden nicht klappt. „Fine-grained token“ mit Schreibrecht für <b>Contents</b> und <b>Pull requests</b> und Leserecht für <b>Actions</b>.</div>
+    </details>
   </div>`;
 }
 
@@ -1591,12 +1661,14 @@ function grokBlock(a) {
 }
 function onChatGPTLogin(m) {
   state.login.chatgpt = m;
+  state.connecting = false;
   if (m.step === 'open' && (window.TRIO_NATIVE?.features || []).includes('oauth')) native({ type: 'oauth', url: m.url, port: 1455, path: '/auth/callback' });
   if (m.step === 'done') { state.login.chatgpt = {}; banner(`ChatGPT-Abo verbunden${m.email ? ` (${m.email})` : ''}`); setTimeout(() => banner(''), 3000); }
   renderSettings();
 }
 window.addEventListener('trio:oauth', (e) => {
   const d = e.detail || {};
+  if (state.connecting && !d.url) { state.connecting = false; return; } // Anmeldefenster eines Dienstes geschlossen
   if (d.url) { state.login.chatgpt = { step: 'finishing' }; send({ type: 'chatgpt_login_finish', url: d.url }); }
   else state.login.chatgpt = { step: 'error', error: d.error || 'Anmeldung abgebrochen.' };
   renderSettings();
@@ -1744,18 +1816,17 @@ function renderSettings() {
     </div>
     ${projectsCard()}
     ${memoryCard()}
-    <div class="card"><h3>GitHub <small>${state.credentials?.github?.set ? 'verbunden' : 'nicht nötig, aber möglich'}</small></h3>
-      <div class="hint">Verbinden reicht: Die KIs können dann auf Wunsch deine Repositorys auflisten und lesen. Ändern können sie nur das Repository des Projekts, zu dem der Chat gehört.</div>
-      ${credentialBlock('github', 'Zugangs-Token', 'github_pat_…', 'https://github.com/settings/personal-access-tokens/new', false)}
-      <div class="hint">Am besten ein „Fine-grained token“ nur für die Repositorys, die die KIs sehen sollen, mit Lese- und Schreibrecht für <b>Contents</b> und <b>Pull requests</b> sowie Leserecht für <b>Actions</b> (damit die KIs Testergebnisse sehen). Neue Repositorys anlegen geht nur mit einem Token für alle Repositorys und dem Schreibrecht <b>Administration</b>. Änderungen kommen als Pull Request nach <b>dev</b>, wenn es den Branch gibt, sonst zum Haupt-Branch. Die Regeln aus <b>AGENTS.md</b> lesen alle KIs mit.</div>
-    </div>
+    ${connectionsCard()}
     `)}
     ${panel('ablauf', `
     <div class="card"><h3>Ablauf</h3>
       <label class="lbl">Wer leitet und antwortet, wenn du niemanden mit @ ansprichst?</label>
       <select class="field" data-key="responders"><option value="alle" ${s.responders === 'alle' ? 'selected' : ''}>Alle, dann ein Fazit</option>${state.order.filter(visibleAgent).map((id) => `<option value="${id}" ${s.responders === id ? 'selected' : ''}>${esc(state.agents[id].name)}</option>`).join('')}</select>
+      <div class="switch" style="margin-top:14px"><span>Selbstständig arbeiten<br><small class="hint">Aufträge laufen bis zum Ende durch: umsetzen, prüfen, Tests abwarten, zusammenführen.</small></span><input type="checkbox" data-key="autonomy" ${s.autonomy ? 'checked' : ''} aria-label="Selbstständig arbeiten"></div>
+      ${s.autonomy ? `<div class="inline"><span style="flex:1"><label class="lbl">Höchstens Antworten pro Auftrag</label><input class="field" type="number" min="5" max="200" data-key="jobTurns" data-number value="${s.jobTurns}"></span><span style="flex:1"><label class="lbl">Höchstens $ pro Auftrag</label><input class="field" type="number" min="0.5" max="100" step="0.5" data-key="jobBudget" data-number value="${s.jobBudget}"></span></div>
+      <div class="hint">Danach hält der Auftrag an und wartet auf dich. Der Dollar-Betrag greift nur bei KIs über Venice, bei den anderen kennt Trio die Preise nicht.</div>` : ''}
       <div class="switch" style="margin-top:14px"><span>Zweite KI prüft Code<br><small class="hint">Bei jedem neuen Pull Request, einmal. Kostet zwei Antworten mehr.</small></span><input type="checkbox" data-key="codeReview" ${s.codeReview ? 'checked' : ''} aria-label="Zweite KI prüft Code"></div>
-      <label class="lbl">Höchstens so viele KI-Antworten am Stück</label><input class="field" type="number" min="1" max="20" data-key="maxTurns" data-number value="${s.maxTurns}">
+      <label class="lbl">Höchstens so viele KI-Antworten am Stück (ohne Auftrag)</label><input class="field" type="number" min="1" max="20" data-key="maxTurns" data-number value="${s.maxTurns}">
       <label class="lbl">Höchstlänge einer Antwort (Tokens)</label><input class="field" type="number" min="8000" max="64000" step="1000" data-key="maxTokens" data-number value="${s.maxTokens}">
       <div class="hint">Nur die Leitung verteilt Arbeit an andere. Ist sie ausgeschaltet, übernimmt das nächste aktive Mitglied. Das Nachdenken zählt zur Antwortlänge, deshalb sind mindestens 8.000 Tokens nötig; wer Code ändern darf, bekommt mindestens 32.000. Bezahlt wird nur, was wirklich geschrieben wird. Die Grenze bei den Antworten schützt vor endlosen Diskussionen. Während die KIs schreiben, wird der Senden-Knopf zum Stopp-Knopf.</div>
     </div>
@@ -1804,6 +1875,10 @@ $('settingsBody').addEventListener('change', (e) => {
   }
 });
 $('settingsBody').addEventListener('click', (e) => {
+  if (onConnectClick(e)) return;
+  if (e.target.id === 'connectAdd') { send({ type: 'connect_start', service: $('connectService').value }); return; }
+  const cut = e.target.closest('[data-disconnect]');
+  if (cut) { if (confirm('Verbindung trennen? Die KIs haben dann keinen Zugang mehr.')) send({ type: 'connection_remove', id: cut.dataset.disconnect }); return; }
   const saveBtn = e.target.closest('[data-cred-save]');
   if (saveBtn) {
     const name = saveBtn.dataset.credSave;

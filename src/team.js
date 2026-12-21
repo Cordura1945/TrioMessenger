@@ -9,6 +9,8 @@
 //   asked     ein Mitglied braucht etwas von der Leitung
 //   review    eine zweite KI prüft einen Pull Request
 //   fix       wer den Code schrieb, arbeitet die Prüfung ein und berichtet
+//   job       ein Auftrag ist noch nicht fertig, der nächste Schritt ist dran (siehe jobs.js)
+//   connected Florian hat einen Zugang erteilt, auf den die KI gewartet hat
 import { AGENT_ORDER } from './agents.js';
 
 /** Züge, die gleichzeitig laufen dürfen: Sie hängen nicht voneinander ab. */

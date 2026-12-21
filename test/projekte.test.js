@@ -21,7 +21,7 @@ function github({ canCreate = true } = {}) {
 }
 
 /** Alle KIs über Venice; reply(n, body) liefert die n-te Antwort. */
-async function room({ reply = () => openaiStream({ text: 'ok' }), hub, approve = true } = {}) {
+async function room({ reply = () => openaiStream({ text: 'ok' }), hub, approve = true, settings = {} } = {}) {
   const bodies = [];
   const fetchImpl = mockFetch({
     github: hub,
@@ -33,7 +33,7 @@ async function room({ reply = () => openaiStream({ text: 'ok' }), hub, approve =
   await t.say(ws, { type: 'credential_set', name: 'venice', value: 'vk' });
   if (hub) await t.say(ws, { type: 'credential_set', name: 'github', value: 'geheim-token' });
   const via = { authType: 'venice', model: 'm1' };
-  await t.say(ws, { type: 'settings', settings: { agents: { claude: via, chatgpt: via, grok: via } } });
+  await t.say(ws, { type: 'settings', settings: { ...settings, agents: { claude: via, chatgpt: via, grok: via } } });
   ws.onMessage((m) => {
     if (m.type === 'approval') setTimeout(() => t.say(ws, { type: 'approval_decide', id: m.card.id, allow: approve }), 1);
   });
@@ -100,7 +100,7 @@ describe('Projekt mitten im Chat starten', () => {
 
   test('ohne Repo, nach Freigabe; der Verlauf bleibt', async () => {
     const steps = [() => openaiStream({ text: 'Klingt gut.' }), ...start({})];
-    const t = await room({ reply: (n) => steps[n - 1]() });
+    const t = await room({ settings: { approvals: { github: 'ask' } }, reply: (n) => steps[n - 1]() });
     await t.ask('Ich will eine Mondkarte');
     await t.ask('Mach daraus ein Projekt');
     expect(t.ws.of('approval')[0].card).toMatchObject({ name: 'project_set', details: 'Karte für Kinder' });
@@ -130,7 +130,7 @@ describe('Projekt mitten im Chat starten', () => {
   });
 
   test('abgelehnt oder unbekanntes Repo: Der Chat bleibt frei', async () => {
-    const denied = await room({ approve: false, reply: (n) => start({})[n - 1]() });
+    const denied = await room({ approve: false, settings: { approvals: { github: 'ask' } }, reply: (n) => start({})[n - 1]() });
     await denied.ask('los');
     expect(denied.room.projectOf(1)).toBe(null);
     const unknown = await room({ hub: github(), reply: (n) => start({ repo: 'flo/gibtsnicht' })[n - 1]() });

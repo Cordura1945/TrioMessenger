@@ -1,7 +1,7 @@
 // Zusammenarbeit, Denkschritte, Gedächtnis und neue Werkzeuge.
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { makeRoom, mockFetch, openaiStream, responsesStream } from './harness.js';
+import { makeRoom, mockFetch, openaiStream, responsesStream, team, veniceCatalog as catalog } from './harness.js';
 import { explainError, ApiError } from '../src/ai/http.js';
 import { nearestEffort, stripThinking } from '../src/ai/venice.js';
 import { readOffice } from '../src/office.js';
@@ -12,39 +12,6 @@ import { cleanUrl, htmlToText, urlsIn } from '../src/tools/web.js';
 
 const OFFICE = Object.fromEntries(['docx', 'xlsx', 'pptx'].map((ext) => [ext, new Uint8Array(readFileSync(new URL(`./fixtures/a.${ext}`, import.meta.url)))]));
 const sse = (chunks) => new Response(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
-const caps = { supportsVision: true, supportsFunctionCalling: true, supportsReasoningEffort: true, reasoningEffortOptions: ['low', 'medium', 'high'] };
-const catalog = { data: [{ id: 'm1', model_spec: { name: 'M1', maxCompletionTokens: 9000, pricing: { input: { usd: 3 }, output: { usd: 15 }, cache_input: { usd: 0.3 } }, capabilities: caps } }] };
-
-/** Raum, in dem alle drei über Venice laufen. reply(name, body) liefert die Antwort. */
-async function team(reply, { settings = {}, github } = {}) {
-  const seen = [];
-  const fetchImpl = mockFetch({
-    github,
-    'api.venice.ai': (r) => {
-      if (r.url.endsWith('/models')) return Response.json(catalog);
-      const name = r.body.messages[0].content.match(/Du bist (\S+) in/)[1];
-      seen.push({ name, body: r.body, prompt: String(r.body.messages[1].content) });
-      return reply(name, r.body, seen.filter((s) => s.name === name).length);
-    },
-  });
-  const t = makeRoom({ fetchImpl });
-  const ws = t.connect();
-  await t.say(ws, { type: 'setup', password: 'sterne-und-mond' });
-  const viaVenice = { authType: 'venice', model: 'm1' };
-  await t.say(ws, { type: 'credential_set', name: 'venice', value: 'vk' });
-  if (github) {
-    await t.say(ws, { type: 'credential_set', name: 'github', value: 'gk' });
-    await t.say(ws, { type: 'chat_update', chatId: 1, project: { name: 'Trio', repo: 'Cordura1945/TrioMessenger' } });
-  }
-  await t.say(ws, { type: 'settings', settings: { ...settings, agents: { claude: viaVenice, chatgpt: viaVenice, grok: viaVenice, ...settings.agents } } });
-  const ask = async (text, extra = {}) => {
-    await t.say(ws, { type: 'send', text, ...extra });
-    await t.idle();
-  };
-  const chat = () => ws.of('message').map((m) => m.message).filter((m) => m.kind === 'chat');
-  const events = () => ws.of('message').map((m) => m.message).filter((m) => m.kind !== 'chat').map((m) => m.text);
-  return { ...t, ws, ask, chat, events, seen, fetchImpl };
-}
 
 describe('Ablauf (team.js)', () => {
   const members = ['chatgpt', 'grok', 'claude'];
@@ -130,7 +97,7 @@ describe('Im Chat', () => {
       Claude: [() => openaiStream({ text: 'Ich ändere das.', tools: [change('c1')] }), () => openaiStream({ text: 'PR steht.' }), () => openaiStream({ tools: [change('c2')] }), () => openaiStream({ text: 'Fertig, bitte mergen.' })],
       ChatGPT: [() => openaiStream({ text: 'a.js Zeile 1: Tippfehler' })],
     };
-    const t = await team((name) => script[name].shift()(), { github, settings: { approvals: { github: 'auto' } } });
+    const t = await team((name) => script[name].shift()(), { github, settings: { autonomy: false } });
     await t.ask('@Claude ändere a.js');
     expect(t.chat().map((m) => `${m.author}: ${m.text}`).slice(1)).toEqual(['claude: PR steht.', 'chatgpt: a.js Zeile 1: Tippfehler', 'claude: Fertig, bitte mergen.']);
     expect(t.seen.find((s) => s.name === 'ChatGPT').prompt).toContain('Prüf Pull Request #9 von Claude');
