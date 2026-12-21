@@ -3,7 +3,7 @@
 import { AGENTS, agentName } from './agents.js';
 
 /** Zu lange Texte werden abgelehnt, nie still gekürzt. */
-export const LIMITS = { project: 20_000, role: 4_000, style: 2_000, message: 32_000 };
+export const LIMITS = { role: 4_000, style: 2_000, message: 32_000 };
 
 /**
  * Freigabe-Politik (Einstellungen → Freigaben):
@@ -21,10 +21,7 @@ const DEFAULT_STYLE =
 
 export const DEFAULT_SETTINGS = {
   userName: '',
-  project:
-    'Gruppenchat, in dem ein Mensch (Projektleitung) mit Claude, ChatGPT und Grok zusammenarbeitet. Läuft als Cloudflare Worker. Aktuell: Optik der Oberfläche und fehlende Werkzeuge.',
   style: DEFAULT_STYLE,
-  githubRepo: 'Cordura1945/TrioMessenger',
   responders: 'claude',
   codeReview: true,
   maxTurns: 8,
@@ -56,12 +53,7 @@ export function applyPatch(current, patch, authTypes) {
     return value;
   };
   if (typeof patch.userName === 'string') next.userName = patch.userName.trim().slice(0, 40);
-  if (typeof patch.project === 'string') next.project = text('project', 'Die Projektbeschreibung', patch.project);
   if (typeof patch.style === 'string') next.style = text('style', 'Die Beschreibung, wie die KIs schreiben sollen,', patch.style.trim());
-  if (typeof patch.githubRepo === 'string') {
-    const repo = patch.githubRepo.trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/+$/, '');
-    next.githubRepo = /^[\w.-]+\/[\w.-]+$/.test(repo) || repo === '' ? repo : current.githubRepo;
-  }
   if (patch.responders === 'alle' || AGENTS[patch.responders]) next.responders = patch.responders;
   if (typeof patch.codeReview === 'boolean') next.codeReview = patch.codeReview;
   if (Number.isFinite(patch.maxTurns)) next.maxTurns = Math.max(1, Math.min(20, Math.round(patch.maxTurns)));
@@ -93,6 +85,8 @@ const OLD_DEFAULTS = {
   chatgptRole: 'Kreative Ideen, Vorlagen, kindgerechte Texte und verspielte Gestaltung.',
   project:
     'LUMI – eine iOS-App für Kinder von 2 bis 7 Jahren mit der Eule Lumi: Live-Gespräche, Gute-Nacht-Geschichten und ein Elternbereich. Kindgerecht, ruhig und datensparsam. Gebaut wird ohne Mac über GitHub Actions.',
+  trioProject:
+    'Gruppenchat, in dem ein Mensch (Projektleitung) mit Claude, ChatGPT und Grok zusammenarbeitet. Läuft als Cloudflare Worker.',
   maxTurns: 6,
   maxTokens: 4096,
 };
@@ -105,12 +99,14 @@ export const MIGRATIONS = {
   ordnung(saved) {
     if (saved.responders === 'alle') saved.responders = DEFAULT_SETTINGS.responders;
     if (saved.agents?.chatgpt?.role === OLD_DEFAULTS.chatgptRole) saved.agents.chatgpt.role = AGENTS.chatgpt.role;
-    if (saved.project === OLD_DEFAULTS.project && saved.githubRepo?.toLowerCase() === DEFAULT_SETTINGS.githubRepo.toLowerCase()) saved.project = DEFAULT_SETTINGS.project;
+    if (saved.project === OLD_DEFAULTS.project && /\/triomessenger$/i.test(saved.githubRepo)) saved.project = OLD_DEFAULTS.trioProject;
   },
   leistung(saved) {
     if (saved.maxTurns === OLD_DEFAULTS.maxTurns) saved.maxTurns = DEFAULT_SETTINGS.maxTurns;
     if (saved.maxTokens === OLD_DEFAULTS.maxTokens || saved.maxTokens < MIN_TOKENS) saved.maxTokens = DEFAULT_SETTINGS.maxTokens;
   },
+  /** Projekt und Repo gehören jetzt zum Chat statt zu allen Chats (den Rest macht room.js). */
+  projekte() {},
 };
 
 export function tooLong(what, text, limit, tip = '') {

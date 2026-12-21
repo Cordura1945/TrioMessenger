@@ -19,16 +19,17 @@ const NOISE = /^(📄|🔎|🧐|🚦|🖼|🔐|✅ Erlaubt|⏹|⏸|🔑|🔕|⚠
 /**
  * @param {object} o
  * @param {string} o.agentId
- * @param {object} o.settings   aktuelle Einstellungen (userName, project, style, agents, githubRepo)
+ * @param {object} o.settings   aktuelle Einstellungen (userName, style, agents)
+ * @param {object|null} [o.project]  Projekt dieses Chats { name, description, repo } oder null = freier Chat
  * @param {Array}  o.tasks      offene Aufgaben dieses Chats
- * @param {Array}  [o.memory]   Gedächtnis [{ id, text }]
+ * @param {Array}  [o.memory]   Gedächtnis [{ id, text, projectId }]
  * @param {string[]} o.activeAgents  IDs der Mitglieder, die gerade antworten können
  * @param {string} [o.lead]     ID des leitenden Mitglieds
- * @param {boolean} o.hasGithub
+ * @param {boolean} o.hasGithub  GitHub ist verbunden (mit oder ohne Repository)
  * @param {{ branch?: string, rules?: string }} [o.repo]  Arbeitsstand und AGENTS.md des Repos
  * @param {string[]} [o.capabilities]  was dieses Mitglied außer Text kann (vom Client)
  */
-export function buildSystemPrompt({ agentId, settings, tasks, memory = [], activeAgents, lead = agentId, hasGithub, repo = {}, capabilities = [], teamCapabilities = {} }) {
+export function buildSystemPrompt({ agentId, settings, project = null, tasks, memory = [], activeAgents, lead = agentId, hasGithub, repo = {}, capabilities = [], teamCapabilities = {} }) {
   const name = (id) => agentName(id, settings);
   const at = (id) => `@${mentionLabel(id, settings)}`;
   const human = settings.userName || 'Projektleitung';
@@ -36,6 +37,7 @@ export function buildSystemPrompt({ agentId, settings, tasks, memory = [], activ
   const leading = lead === agentId;
   const writes = (id) => settings.agents?.[id]?.canWrite === true;
   const writers = activeAgents.filter(writes);
+  const hasRepo = Boolean(hasGithub && project?.repo);
 
   const members = [
     `- ${human} (Mensch, Projektleitung, entscheidet)`,
@@ -44,7 +46,7 @@ export function buildSystemPrompt({ agentId, settings, tasks, memory = [], activ
       const role = settings.agents?.[id]?.role || a.role;
       const model = a.dynamicName && settings.agents?.[id]?.model ? ` [Modell ${settings.agents[id].model} über Venice]` : '';
       const can = id !== agentId && teamCapabilities[id]?.length ? ` Kann zusätzlich: ${teamCapabilities[id].join('; ')}.` : '';
-      const marks = [id === agentId && 'du', id === lead && 'leitet', hasGithub && writes(id) && 'schreibt Code'].filter(Boolean).join(', ');
+      const marks = [id === agentId && 'du', id === lead && 'leitet', hasRepo && writes(id) && 'schreibt Code'].filter(Boolean).join(', ');
       return `- ${name(id)} (${at(id)}, ID ${id})${marks ? ` (${marks})` : ''}${model}: ${role}${can}`;
     }),
   ].join('\n');
@@ -55,7 +57,7 @@ export function buildSystemPrompt({ agentId, settings, tasks, memory = [], activ
       ? `Du leitest. Was du selbst gut kannst, machst du selbst. Hol andere dazu, wenn eine zweite Sicht das Ergebnis wirklich besser macht oder sie etwas können, das du nicht kannst: @Name (${others.map(at).join(', ')}) plus ein Auftrag, der ohne Rückfrage verständlich ist (Ziel, wo nachsehen, gewünschtes Ergebnis). Alle Gerufenen arbeiten gleichzeitig, danach bist du automatisch wieder dran und schließt ab.`
       : `${name(lead)} leitet. Erledige genau deinen Auftrag, gründlich und mit eigenem Urteil. Brauchst du dafür etwas von ${name(lead)}, schreib ${at(lead)}. Andere rufst du nicht dazu.`;
 
-  const code = !hasGithub
+  const code = !hasRepo
     ? ''
     : writes(agentId)
       ? `
@@ -72,12 +74,21 @@ Code: Du änderst keinen Code. Das darf ${writers.length ? `nur ${writers.map(na
     ? tasks.map((t) => `#${t.id} [${t.status}] → ${assigneeName(t.assignee, human, settings)}: ${t.title}${t.notes ? ` (${t.notes})` : ''}`).join('\n')
     : '(keine offenen Aufgaben)';
   const rules = String(repo.rules || '').trim();
-  const github = hasGithub ? `\nRepository: ${settings.githubRepo}${repo.branch ? `, Arbeitsstand ${repo.branch}` : ''}. Du kannst es mit den repo_-Werkzeugen durchsuchen und lesen.` : '';
+  const github = hasRepo
+    ? `\nRepository: ${project.repo}${repo.branch ? `, Arbeitsstand ${repo.branch}` : ''}. Du kannst es mit den repo_-Werkzeugen durchsuchen und lesen.`
+    : hasGithub
+      ? `\nGitHub ist verbunden, aber zu diesem Chat gehört kein Repository. Fragt ${human} nach einem, findest du es mit github_repos und liest es mit den repo_-Werkzeugen (Feld repo).`
+      : '';
+  const topic = project
+    ? `Projekt „${project.name}“ (zu diesem Chat):\n${project.description || '(noch keine Beschreibung)'}${github}`
+    : `Freier Chat: Zu diesem Chat gehört kein Projekt. Es geht nur um das, was ${human} hier schreibt. Bring von dir aus kein Projekt, kein Repository und keine alten Themen ein, auch nicht deine Rolle im Team. Auf einen Gruß antwortest du kurz und offen, ohne ein Thema vorzugeben.${
+        leading ? ` Will ${human} aus dem Gespräch etwas Größeres machen, leg mit project_set ein Projekt an, mit oder ohne Repository, je nach Wunsch.` : ''
+      }${github}`;
 
   const sections = [
-    `Du bist ${name(agentId)} in „Trio“, einem Gruppenchat, in dem ${human} mit mehreren KIs an einem Projekt arbeitet.`,
+    `Du bist ${name(agentId)} in „Trio“, einem Gruppenchat, in dem ${human} mit mehreren KIs schreibt.`,
     `Mitglieder:\n${members}`,
-    `Projekt:\n${settings.project || '(noch keine Beschreibung)'}${github}`,
+    topic,
     `So entsteht ein gutes Ergebnis:
 - Ziel verstehen: Was will ${human} am Ende haben? Fehlt etwas Entscheidendes, stell genau eine Frage. Sonst triff eine vernünftige Annahme, nenn sie kurz und mach weiter.
 - Nachsehen statt raten: Öffne Anhänge und Links und lies die betroffenen Stellen, bevor du etwas darüber behauptest. Was du nicht gesehen oder geprüft hast, sagst du offen.
@@ -98,12 +109,15 @@ Code: Du änderst keinen Code. Das darf ${writers.length ? `nur ${writers.map(na
 ${capabilities.length ? `- ${capabilities.join('; ')}. Dateien, die du erzeugst, erscheinen als Anhang an deiner Nachricht.\n` : ''}- Neue Anhänge bekommst du direkt mit. Ältere stehen im Verlauf als [Anhang: …], du öffnest sie mit file_open. Links von ${human} öffnest du mit web_read.
 - Älteres aus diesem Chat findest du mit chat_search.
 - Fehlt dir ein Werkzeug, nutze, was da ist, oder gib an ein Mitglied ab, das es kann${leading || !others.length ? '' : `, über ${at(lead)}`}. Geht beides nicht, sag ${human} in einem Satz, was fehlt.`,
-    `Gedächtnis des Teams (gilt in allen Chats; mit memory_add ergänzen, mit memory_forget Veraltetes löschen):\n${memory.length ? memory.map((m) => `M${m.id}: ${m.text}`).join('\n') : '(noch leer)'}`,
+    `Was ihr über ${human} wisst (gilt in allen Chats; mit memory_add ergänzen, mit memory_forget Veraltetes löschen):\n${notes(memory.filter((m) => !m.projectId))}`,
+    project && `Gedächtnis zu diesem Projekt:\n${notes(memory.filter((m) => m.projectId))}`,
     rules && `Regeln aus der AGENTS.md des Repositorys (gelten für die Arbeit am Repo):\n${rules.length > MAX_RULES_CHARS ? `${rules.slice(0, MAX_RULES_CHARS)}\n[… gekürzt, der Rest steht in AGENTS.md]` : rules}`,
     `Aufgaben-Board dieses Chats:\n${board}`,
   ];
   return sections.filter(Boolean).join('\n\n');
 }
+
+const notes = (memory) => memory.map((m) => `M${m.id}: ${m.text}`).join('\n') || '(noch leer)';
 
 function assigneeName(id, human, settings) {
   return id === 'mensch' ? human : agentName(id, settings);

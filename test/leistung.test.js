@@ -32,7 +32,10 @@ async function team(reply, { settings = {}, github } = {}) {
   await t.say(ws, { type: 'setup', password: 'sterne-und-mond' });
   const viaVenice = { authType: 'venice', model: 'm1' };
   await t.say(ws, { type: 'credential_set', name: 'venice', value: 'vk' });
-  if (github) await t.say(ws, { type: 'credential_set', name: 'github', value: 'gk' });
+  if (github) {
+    await t.say(ws, { type: 'credential_set', name: 'github', value: 'gk' });
+    await t.say(ws, { type: 'chat_update', chatId: 1, project: { name: 'Trio', repo: 'Cordura1945/TrioMessenger' } });
+  }
   await t.say(ws, { type: 'settings', settings: { ...settings, agents: { claude: viaVenice, chatgpt: viaVenice, grok: viaVenice, ...settings.agents } } });
   const ask = async (text, extra = {}) => {
     await t.say(ws, { type: 'send', text, ...extra });
@@ -197,7 +200,7 @@ describe('Modelle voll nutzen (Venice)', () => {
 
 describe('Gedächtnis und Verlauf', () => {
   test('gemerkt wird für alle KIs und Chats; Florian kann ergänzen und löschen', async () => {
-    const t = await team((name, _, n) => (name === 'Claude' && n === 1 ? openaiStream({ tools: [{ id: 'm', name: 'memory_add', args: { text: 'Florian testet nur am iPhone' } }] }) : openaiStream({ text: 'ok' })));
+    const t = await team((name, _, n) => (name === 'Claude' && n === 1 ? openaiStream({ tools: [{ id: 'm', name: 'memory_add', args: { text: 'Florian testet nur am iPhone', scope: 'person' } }] }) : openaiStream({ text: 'ok' })));
     await t.ask('Ich teste nur am iPhone');
     expect(t.events()).toEqual(['🧠 Claude hat sich gemerkt: Florian testet nur am iPhone']);
     await t.say(t.ws, { type: 'chat_create', name: 'Zweiter', members: ['grok'] });

@@ -1,6 +1,7 @@
 // Werkzeuge für ein GitHub-Repository: lesen und Änderungen als Pull Request vorschlagen.
 // Gearbeitet wird auf dem Arbeitsstand: „dev“, wenn es den Branch gibt, sonst der Standard-Branch.
 // Geschrieben wird nur in eigene Branches; dorthin und auf main schreibt keine KI direkt.
+import { cleanRepo } from '../projects.js';
 import { searchTarball } from './repo-search.js';
 
 const MAX_FILE_CHARS = 40_000;
@@ -9,20 +10,35 @@ const ACTIONS_HINT = 'Der GitHub-Token braucht dafür das Leserecht „Actions�
 /** Größere Dateien nur stellenweise ändern – sonst geht verloren, was die KI nicht gelesen hat. */
 const MAX_OVERWRITE_BYTES = 8_000;
 
+/** Für alle Lese-Werkzeuge: Ohne Angabe gilt das Repository des Projekts. */
+const REPO_FIELD = { type: 'string', description: 'anderes Repository als besitzer/name; leer = Repository des Projekts' };
+
 export function githubTools() {
   return [
+    {
+      name: 'github_repos',
+      permission: 'read',
+      description: 'Listet die GitHub-Repositorys der Projektleitung (zuletzt benutzte zuerst). Nur benutzen, wenn sie nach Repositorys fragt oder eines für ein Projekt sucht.',
+      schema: { type: 'object', properties: {} },
+      async run(_args, ctx) {
+        const repos = await client(ctx, { repo: null }).request('GET', '/user/repos?per_page=100&sort=pushed');
+        step(ctx, 'sieht sich die Liste der Repositorys an');
+        return repos.length ? repos.map((r) => `${r.full_name}${r.private ? ' (privat)' : ''}${r.description ? ` – ${r.description.slice(0, 120)}` : ''}`).join('\n') : 'Der GitHub-Token sieht keine Repositorys.';
+      },
+    },
     {
       name: 'repo_files',
       description: 'Listet Dateien im Repository mit Größe (optional nur unterhalb eines Pfads, optional auf einem Branch).',
       schema: {
         type: 'object',
         properties: {
+          repo: REPO_FIELD,
           path: { type: 'string', description: 'Ordner-Präfix, leer = alles' },
           ref: { type: 'string', description: 'Branch, leer = Arbeitsstand' },
         },
       },
       async run(args, ctx) {
-        const gh = client(ctx);
+        const gh = client(ctx, args);
         const ref = args.ref || (await gh.workBranch());
         const tree = await gh.request('GET', `/git/trees/${encodeURIComponent(ref)}?recursive=1`);
         const prefix = String(args.path || '').replace(/^\/+/, '');
@@ -39,6 +55,7 @@ export function githubTools() {
       schema: {
         type: 'object',
         properties: {
+          repo: REPO_FIELD,
           query: { type: 'string', description: 'Gesuchter Text, z. B. ein Funktionsname (kein Regex)' },
           path: { type: 'string', description: 'Ordner-Präfix, leer = alles' },
           ref: { type: 'string', description: 'Branch, leer = Arbeitsstand' },
@@ -48,7 +65,7 @@ export function githubTools() {
       async run(args, ctx) {
         const query = String(args.query || '').trim();
         if (query.length < 2) return 'Fehler: Bitte mindestens 2 Zeichen suchen.';
-        const gh = client(ctx);
+        const gh = client(ctx, args);
         const ref = args.ref || (await gh.workBranch());
         const response = await gh.raw(`/tarball/${encodePath(ref)}`, 60_000);
         const { hits, files, more } = await searchTarball(response.body, { query, path: String(args.path || '').replace(/^\/+/, '') });
@@ -63,6 +80,7 @@ export function githubTools() {
       schema: {
         type: 'object',
         properties: {
+          repo: REPO_FIELD,
           path: { type: 'string' },
           ref: { type: 'string', description: 'Branch, leer = Arbeitsstand' },
           from_line: { type: 'integer', description: 'erste Zeile (ab 1)' },
@@ -71,7 +89,7 @@ export function githubTools() {
         required: ['path'],
       },
       async run(args, ctx) {
-        const gh = client(ctx);
+        const gh = client(ctx, args);
         const path = cleanPath(args.path);
         const ref = args.ref || (await gh.workBranch());
         const file = await gh.request('GET', `/contents/${encodePath(path)}?ref=${encodeURIComponent(ref)}`);
@@ -95,9 +113,9 @@ export function githubTools() {
     {
       name: 'repo_pull_requests',
       description: 'Listet offene Pull Requests.',
-      schema: { type: 'object', properties: {} },
-      async run(_args, ctx) {
-        const prs = await client(ctx).request('GET', '/pulls?state=open&per_page=20');
+      schema: { type: 'object', properties: { repo: REPO_FIELD } },
+      async run(args, ctx) {
+        const prs = await client(ctx, args).request('GET', '/pulls?state=open&per_page=20');
         if (!prs.length) return 'Keine offenen Pull Requests.';
         return prs.map((p) => `#${p.number} ${p.title} (${p.head.ref} → ${p.base?.ref || '?'}) ${p.html_url}`).join('\n');
       },
@@ -107,11 +125,11 @@ export function githubTools() {
       description: 'Zeigt die Änderungen eines Pull Requests (für Reviews). Bei großen PRs mit path eine einzelne Datei ansehen.',
       schema: {
         type: 'object',
-        properties: { number: { type: 'integer' }, path: { type: 'string', description: 'nur diese Datei' } },
+        properties: { repo: REPO_FIELD, number: { type: 'integer' }, path: { type: 'string', description: 'nur diese Datei' } },
         required: ['number'],
       },
       async run(args, ctx) {
-        const all = await client(ctx).request('GET', `/pulls/${Number(args.number)}/files?per_page=100`);
+        const all = await client(ctx, args).request('GET', `/pulls/${Number(args.number)}/files?per_page=100`);
         const files = args.path ? all.filter((f) => f.filename === args.path) : all;
         step(ctx, `prüft PR #${args.number}`);
         const head = `${all.length} Datei(en): ${all.map((f) => f.filename).join(', ')}\n`;
@@ -129,10 +147,10 @@ export function githubTools() {
       description: 'Zeigt, ob Tests und Builds zu einem Pull Request oder Branch grün sind, bei Fehlern mit dem Ende des Protokolls.',
       schema: {
         type: 'object',
-        properties: { number: { type: 'integer', description: 'Nummer des Pull Requests' }, branch: { type: 'string', description: 'oder ein Branch' } },
+        properties: { repo: REPO_FIELD, number: { type: 'integer', description: 'Nummer des Pull Requests' }, branch: { type: 'string', description: 'oder ein Branch' } },
       },
       async run(args, ctx) {
-        const gh = client(ctx);
+        const gh = client(ctx, args);
         const sha = args.number
           ? (await gh.request('GET', `/pulls/${Number(args.number)}`)).head.sha
           : (await gh.request('GET', `/git/ref/heads/${encodePath(args.branch || (await gh.workBranch()))}`)).object.sha;
@@ -293,10 +311,29 @@ export function lineRange(text, fromLine, toLine) {
 
 /** Regeln und Arbeitsstand des Repos für die Systemanweisung. Fehler stören den Chat nicht. */
 export async function loadRepoContext({ github, fetchImpl }) {
-  const gh = client({ github, fetchImpl }, 6_000);
+  const gh = client({ github, fetchImpl }, { timeoutMs: 6_000 });
   const branch = await gh.workBranch();
   const file = await gh.request('GET', `/contents/AGENTS.md?ref=${encodeURIComponent(branch)}`, undefined, true);
   return { branch, rules: file?.encoding === 'base64' ? decodeText(decodeBase64(file.content)) || '' : '' };
+}
+
+/** Vorhandenes Repository prüfen → richtiger Name (Groß-/Kleinschreibung). */
+export async function findRepo(ctx, repo) {
+  const found = await client(ctx, { repo }).request('GET', '', undefined, true);
+  if (!found) throw new Error(`Das Repository ${repo} gibt es nicht oder der GitHub-Token darf es nicht sehen.`);
+  return found.full_name;
+}
+
+/** Neues privates Repository im Konto der Projektleitung → besitzer/name. */
+export async function createRepo(ctx, name, description) {
+  if (!/^[\w.-]{1,100}$/.test(name)) throw new Error('Der Name eines Repositorys darf nur Buchstaben, Ziffern, Punkt, Binde- und Unterstrich enthalten.');
+  try {
+    const repo = await client(ctx, { repo: null }).request('POST', '/user/repos', { name, description: description.replace(/\s+/g, ' ').slice(0, 300), private: true, auto_init: true });
+    return repo.full_name;
+  } catch (error) {
+    if (!/GitHub 40[34]/.test(error.message)) throw error;
+    throw new Error(`Der GitHub-Token darf keine Repositorys anlegen (${error.message}). Die Projektleitung kann es selbst anlegen: https://github.com/new – danach mit repo verknüpfen.`);
+  }
 }
 
 async function jobLog(gh, id) {
@@ -311,9 +348,13 @@ async function jobLog(gh, id) {
   }
 }
 
-function client(ctx, timeoutMs = 30_000) {
-  if (!ctx.github?.token || !ctx.github?.repo) throw new Error('GitHub ist nicht eingerichtet.');
-  const { token, repo } = ctx.github;
+/** @param {string|null} [o.repo]  besitzer/name; ohne Angabe das Repository des Projekts, null = Konto-Ebene */
+function client(ctx, { repo: wanted, timeoutMs = 30_000 } = {}) {
+  if (!ctx.github?.token) throw new Error('GitHub ist nicht verbunden (Einstellungen → Projekte → GitHub).');
+  const { token } = ctx.github;
+  const repo = wanted === null ? null : cleanRepo(wanted) || ctx.github.repo;
+  if (wanted !== null && !repo) throw new Error('Zu diesem Chat gehört kein Repository. Gib repo an (besitzer/name, siehe github_repos).');
+  const root = `https://api.github.com${repo ? `/repos/${repo}` : ''}`;
   const fetchImpl = ctx.fetchImpl || fetch;
   const headers = {
     authorization: `Bearer ${token}`,
@@ -334,7 +375,7 @@ function client(ctx, timeoutMs = 30_000) {
   }
 
   async function request(method, path, body, allowNotFound = false) {
-    const response = await fetchImpl(`https://api.github.com/repos/${repo}${path}`, {
+    const response = await fetchImpl(`${root}${path}`, {
       method,
       headers: body ? { ...headers, 'content-type': 'application/json' } : headers,
       body: body ? JSON.stringify(body) : undefined,
@@ -350,14 +391,15 @@ function client(ctx, timeoutMs = 30_000) {
     request,
     /** Antwort ohne JSON (Archiv, Protokoll). */
     async raw(path, ms) {
-      const response = await fetchImpl(`https://api.github.com/repos/${repo}${path}`, { headers, signal: AbortSignal.timeout(ms) });
+      const response = await fetchImpl(`${root}${path}`, { headers, signal: AbortSignal.timeout(ms) });
       if (!response.ok) await fail(response);
       return response;
     },
     /** Arbeitsstand: dev, wenn vorhanden, sonst der Standard-Branch (gemerkt für diese Antwort). */
     async workBranch() {
-      ctx.github.workBranch ||= (await request('GET', '/git/ref/heads/dev', undefined, true)) ? 'dev' : (await request('GET', '')).default_branch;
-      return ctx.github.workBranch;
+      const known = (ctx.github.branches ||= {});
+      known[repo] ||= (await request('GET', '/git/ref/heads/dev', undefined, true)) ? 'dev' : (await request('GET', '')).default_branch;
+      return known[repo];
     },
   };
 }

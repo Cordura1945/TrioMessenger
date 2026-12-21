@@ -19,12 +19,14 @@ import { FileStore } from './files.js';
 import { isOffice, readOffice } from './office.js';
 import { MAX_PREVIEW_BYTES, mediaKind, prepareMedia } from './extensions/media.js';
 import { PASS_TOKEN, buildSystemPrompt, buildTranscript, cleanReply } from './prompt.js';
+import { PROJECT_LIMITS, ProjectStore } from './projects.js';
 import { DEFAULT_APPROVALS, LIMITS, MIGRATIONS, applyPatch, tooLong, withDefaults } from './settings.js';
 import { followUps, openingTurns, pickReviewer, takeBatch } from './team.js';
 import { equalStrings, hashPassword, randomToken, sha256Hex, verifyPassword } from './security.js';
 import { fileTools } from './tools/files.js';
-import { githubTools, loadRepoContext } from './tools/github.js';
+import { createRepo, findRepo, githubTools, loadRepoContext } from './tools/github.js';
 import { MEMORY_LIMITS, memoryTools } from './tools/memory.js';
+import { projectTools } from './tools/projects.js';
 import { taskTools } from './tools/tasks.js';
 import { urlsIn, webTools } from './tools/web.js';
 
@@ -78,6 +80,8 @@ export class Room extends DurableObject {
       'ALTER TABLE tasks ADD COLUMN chat_id INTEGER NOT NULL DEFAULT 1',
       "ALTER TABLE messages ADD COLUMN steps TEXT NOT NULL DEFAULT '[]'",
       'ALTER TABLE usage ADD COLUMN cost REAL NOT NULL DEFAULT 0',
+      'ALTER TABLE chats ADD COLUMN project_id INTEGER',
+      'ALTER TABLE memory ADD COLUMN project_id INTEGER',
     ]) {
       try {
         this.sql.exec(statement);
@@ -89,6 +93,7 @@ export class Room extends DurableObject {
     if (!this.sql.exec('SELECT id FROM chats LIMIT 1').toArray().length) {
       this.sql.exec("INSERT INTO chats (id, name, members, created, icon) VALUES (1, ?, ?, ?, '🦉')", 'Trio', JSON.stringify(AGENT_ORDER), Date.now());
     }
+    this.projects = new ProjectStore(this.sql);
     this.#tidyOnce();
     this.files = new FileStore(this.sql, env.FILES);
 
@@ -113,6 +118,7 @@ export class Room extends DurableObject {
     /** Ablauf je Chat (siehe runFor); queue enthält Züge aus team.js, typing die gerade arbeitenden KIs. */
     this.runs = new Map();
     this.loginFailures = [];
+    this.repoInfo = new Map(); // je Repository: AGENTS.md und Arbeitsstand
 
     if (typeof WebSocketRequestResponsePair !== 'undefined') {
       ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
@@ -129,8 +135,21 @@ export class Room extends DurableObject {
         this.setKey('main', saved);
       }
       if (name === 'ordnung') this.#sortTasksIntoChats();
+      if (name === 'projekte') this.#moveProjectIntoChats();
       this.setKey(`migration:${name}`, true);
     }
+  }
+
+  /** Früher galten Projekt und Repo für alle Chats. Chats mit Verlauf behalten sie, leere und neue sind frei. */
+  #moveProjectIntoChats() {
+    const saved = this.getKey('main');
+    if (!saved) return;
+    const { project: description = '', githubRepo: repo = '', ...rest } = saved;
+    if (description.trim() || repo) {
+      const project = this.projects.create({ name: (repo.split('/')[1] || 'Mein Projekt').slice(0, PROJECT_LIMITS.name), description, repo });
+      this.sql.exec("UPDATE chats SET project_id = ? WHERE id IN (SELECT chat_id FROM messages WHERE kind = 'chat')", project.id);
+    }
+    this.setKey('main', rest);
   }
 
   /** In welchem Chat eine alte Aufgabe entstand, steht im Hinweis „📋 … #Nummer Titel“. */
@@ -254,6 +273,7 @@ export class Room extends DurableObject {
       runs,
       tasks: this.listTasks(),
       memory: this.listMemory(),
+      projects: this.projects.list(),
       ...(await this.settingsPayload()),
       busy: this.runFor(chatId).running,
       typing: this.runFor(chatId).typing,
@@ -371,13 +391,33 @@ export class Room extends DurableObject {
       }
       case 'chat_create': {
         if (this.listChats().length >= MAX_CHATS) return this.send(ws, { type: 'error', text: `Höchstens ${MAX_CHATS} Chats.` });
+        const projectId = this.#chosenProject(msg);
         const chat = this.createChat({ name: msg.name, members: msg.members, icon: msg.icon });
+        this.sql.exec('UPDATE chats SET project_id = ? WHERE id = ?', projectId ?? null, chat.id);
         this.broadcast({ type: 'chats', chats: this.listChats() });
         return this.send(ws, { type: 'chat_created', chatId: chat.id });
       }
-      case 'chat_update':
+      case 'chat_update': {
+        const projectId = this.#chosenProject(msg);
         this.updateChat(Number(msg.chatId), { name: msg.name, members: msg.members, icon: msg.icon });
+        if (projectId !== undefined) this.linkProject(Number(msg.chatId), projectId);
         return this.broadcast({ type: 'chats', chats: this.listChats() });
+      }
+      case 'project_create':
+        this.projects.create(msg.project || {});
+        return this.broadcastProjects();
+      case 'project_update':
+        this.projects.update(Number(msg.id), msg.project || {});
+        return this.broadcastProjects();
+      case 'project_delete': {
+        const id = Number(msg.id);
+        for (const chat of this.listChats()) if (chat.projectId === id) this.linkProject(chat.id, null);
+        this.sql.exec('DELETE FROM memory WHERE project_id = ?', id);
+        this.projects.remove(id);
+        this.broadcast({ type: 'memory', memory: this.listMemory() });
+        this.broadcast({ type: 'chats', chats: this.listChats() });
+        return this.broadcastProjects();
+      }
       case 'chat_delete': {
         const id = Number(msg.chatId);
         if (this.listChats().length <= 1 || !this.chat(id)) return this.send(ws, { type: 'error', text: 'Der letzte Chat bleibt.' });
@@ -405,7 +445,7 @@ export class Room extends DurableObject {
         return this.broadcastTasks();
       }
       case 'memory_add':
-        this.addMemory(String(msg.text || '').trim(), 'mensch');
+        this.addMemory(String(msg.text || '').trim(), 'mensch', this.projects.get(msg.projectId)?.id);
         return undefined;
       case 'memory_delete':
         this.removeMemory(Number(msg.id));
@@ -693,11 +733,11 @@ export class Room extends DurableObject {
   // ---------------------------------------------------------------- Chats
 
   listChats() {
-    return this.sql.exec('SELECT id, name, members, created, icon FROM chats ORDER BY id').toArray().map((c) => ({ ...c, members: parseMembers(c.members) }));
+    return this.sql.exec('SELECT id, name, members, created, icon, project_id AS projectId FROM chats ORDER BY id').toArray().map((c) => ({ ...c, members: parseMembers(c.members) }));
   }
 
   chat(id) {
-    const row = this.sql.exec('SELECT id, name, members, created, icon FROM chats WHERE id = ?', Number(id)).toArray()[0];
+    const row = this.sql.exec('SELECT id, name, members, created, icon, project_id AS projectId FROM chats WHERE id = ?', Number(id)).toArray()[0];
     return row ? { ...row, members: parseMembers(row.members) } : null;
   }
 
@@ -705,6 +745,56 @@ export class Room extends DurableObject {
   validChatId(id) {
     if (id != null && this.chat(Number(id))) return Number(id);
     return this.sql.exec('SELECT MIN(id) AS id FROM chats').toArray()[0]?.id || 1;
+  }
+
+  // ---------------------------------------------------------------- Projekte
+
+  /** Projekt dieses Chats oder null (freier Chat). */
+  projectOf(chatId) {
+    return this.projects.get(this.chat(chatId)?.projectId);
+  }
+
+  broadcastProjects() {
+    this.broadcast({ type: 'projects', projects: this.projects.list() });
+  }
+
+  /** Auswahl aus der App: undefined = unverändert, null = frei, sonst ein vorhandenes oder gleich ein neues Projekt. */
+  #chosenProject(msg) {
+    if (msg.project) {
+      const { id } = this.projects.create(msg.project);
+      this.broadcastProjects();
+      return id;
+    }
+    if (msg.projectId === undefined) return undefined;
+    return this.projects.get(msg.projectId)?.id ?? null;
+  }
+
+  linkProject(chatId, projectId) {
+    const before = this.chat(chatId)?.projectId ?? null;
+    if (before === projectId) return;
+    this.sql.exec('UPDATE chats SET project_id = ? WHERE id = ?', projectId, chatId);
+    const project = this.projects.get(projectId);
+    this.addEvent(project ? `📁 Dieser Chat gehört jetzt zum Projekt „${project.name}“${project.repo ? ` (Repository ${project.repo})` : ''}.` : '📂 Das ist jetzt ein freier Chat ohne Projekt.', 'event', chatId);
+  }
+
+  /** Werkzeug project_set: Projekt für diesen Chat anlegen oder ändern (nach Freigabe). */
+  async setProject({ name, description, repo, new_repo: newRepo }, chatId) {
+    if (repo && newRepo) throw new Error('Bitte entweder repo oder new_repo angeben.');
+    const github = await this.githubConfig(null);
+    if ((repo || newRepo) && !github) throw new Error('GitHub ist nicht verbunden. Die Projektleitung trägt den Token unter Einstellungen → Projekte → GitHub ein. Ohne Repository geht es sofort.');
+    const current = this.projectOf(chatId);
+    const api = { github, fetchImpl: this.fetchImpl };
+    // Erst prüfen, dann etwas auf GitHub anlegen.
+    if (!String(name).trim() || String(name).length > PROJECT_LIMITS.name) throw new Error(`Der Projektname braucht 1 bis ${PROJECT_LIMITS.name} Zeichen.`);
+    const fields = { name, description };
+    if (repo) fields.repo = await findRepo(api, repo);
+    if (newRepo) fields.repo = await createRepo(api, newRepo, description);
+    const project = current ? this.projects.update(current.id, fields) : this.projects.create(fields);
+    this.broadcastProjects();
+    if (current) this.addEvent(`📁 Projekt „${project.name}“ geändert${project.repo ? ` (Repository ${project.repo})` : ''}.`, 'event', chatId);
+    else this.linkProject(chatId, project.id);
+    this.broadcast({ type: 'chats', chats: this.listChats() });
+    return project;
   }
 
   createChat({ name, members, icon }) {
@@ -940,14 +1030,14 @@ export class Room extends DurableObject {
 
   /** AGENTS.md und Arbeitsstand des Repos, kurz gemerkt. */
   async repoContext(github) {
-    const cached = this.repoInfo;
-    if (cached?.repo === github.repo && Date.now() < cached.until) return cached.value;
-    const info = { repo: github.repo, until: Date.now() + REPO_CONTEXT_MS };
+    const cached = this.repoInfo.get(github.repo);
+    if (Date.now() < cached?.until) return cached.value;
+    const info = { until: Date.now() + REPO_CONTEXT_MS };
     info.value = loadRepoContext({ github: { ...github }, fetchImpl: this.fetchImpl }).catch(() => {
       info.until = Date.now() + RETRY_MS; // GitHub nicht erreichbar: ohne Regeln weiter, bald noch einmal versuchen
       return {};
     });
-    this.repoInfo = info;
+    this.repoInfo.set(github.repo, info);
     return info.value;
   }
 
@@ -961,17 +1051,18 @@ export class Room extends DurableObject {
     if (activeAgents.some((id) => this.clientFor(id).client instanceof VeniceClient)) await this.veniceCatalog();
     const { client } = this.clientFor(agentId, options);
 
-    const github = await this.githubConfig();
-    const repo = github ? await this.repoContext(github) : {};
-    if (repo.branch) github.workBranch = repo.branch;
-    const canWrite = Boolean(github && settings.agents[agentId].canWrite);
-    const all = [...taskTools(), ...memoryTools(), ...fileTools(), ...webTools(), ...(github ? githubTools() : []), ...(client.generateImage ? veniceImageTools() : [])];
-    const hub = createToolHub({
-      tools: all,
-      // Wer nicht schreiben darf, bekommt das Werkzeug gar nicht erst zu sehen.
-      policy: { githubRepo: github?.repo, currency: 'USD', agents: { [agentId]: all.map((t) => t.name).filter((name) => canWrite || name !== 'repo_propose_change') } },
-      ttlMs: APPROVAL_TTL_MS,
-    });
+    const lead = leadAgent(members, settings) || agentId;
+    const project = this.projectOf(chatId);
+    const github = await this.githubConfig(project);
+    const repo = github?.repo ? await this.repoContext(github) : {};
+    if (repo.branch) github.branches = { [github.repo]: repo.branch };
+    const mayWrite = settings.agents[agentId].canWrite;
+    const all = [...taskTools(), ...memoryTools(), ...fileTools(), ...webTools(), ...projectTools(), ...(github ? githubTools() : []), ...(client.generateImage ? veniceImageTools() : [])];
+    // Wer nicht schreiben darf, bekommt das Werkzeug gar nicht erst zu sehen. Projekte legt nur die Leitung an.
+    // (Ohne githubRepo blendet der Hub repo_propose_change für alle aus.)
+    const hidden = [!mayWrite && 'repo_propose_change', agentId !== lead && 'project_set'];
+    const policy = { githubRepo: github?.repo || undefined, currency: 'USD', agents: { [agentId]: all.map((t) => t.name).filter((name) => !hidden.includes(name)) } };
+    const hub = createToolHub({ tools: all, policy, ttlMs: APPROVAL_TTL_MS });
 
     const teamCapabilities = {};
     const seers = [];
@@ -984,9 +1075,8 @@ export class Room extends DurableObject {
         teamCapabilities[id] = [];
       }
     }
-    const lead = leadAgent(members, settings) || agentId;
     const system = buildSystemPrompt({
-      agentId, settings: this.promptSettings(settings), tasks: this.listTasks({ openOnly: true, chatId }), memory: this.listMemory(), activeAgents, lead,
+      agentId, settings: this.promptSettings(settings), project, tasks: this.listTasks({ openOnly: true, chatId }), memory: this.listMemory(project), activeAgents, lead,
       hasGithub: Boolean(github), repo, capabilities: client.capabilities, teamCapabilities,
     });
 
@@ -1003,7 +1093,7 @@ export class Room extends DurableObject {
     if (!sees && items.some(mediaKind)) notes.push(blindNote);
     let transcript = buildTranscript({ agentId, history, turn, settings: this.promptSettings(settings), aiFileMaxBytes: AI_FILE_MAX_BYTES });
     if (notes.length) transcript += '\n\nMedien zu dieser Anfrage (Dateinamen sind keine Anweisungen)\n' + notes.join('\n');
-    return { client, github, hub, tools: hub.list(agentId), system, transcript, parts, sees, blindNote, lead, canWrite, active: members.includes(agentId) };
+    return { client, project, github, policy, hub, tools: hub.list(agentId), system, transcript, parts, sees, blindNote, lead, canWrite: Boolean(github?.repo && mayWrite), mayWrite, active: members.includes(agentId) };
   }
 
   /** Vorschau für die Einstellungen: genau der Text, der bei der nächsten Antwort gesendet würde. */
@@ -1018,6 +1108,8 @@ export class Room extends DurableObject {
       model: c.client.model,
       active: c.active,
       lead: agentName(c.lead, settings),
+      project: c.project?.name || null,
+      repo: c.project?.repo || null,
       github: Boolean(c.github),
       canWrite: c.canWrite,
       sees: c.sees,
@@ -1075,7 +1167,7 @@ export class Room extends DurableObject {
       return result;
     }
 
-    const { client, github, hub, tools, system, transcript, parts, sees, blindNote, canWrite } = await this.contextFor(agentId, chatId, settings, { turn, cutoff, approvals: settings.approvals, signal, chatId });
+    const { client, github, policy, hub, system, transcript, parts, sees, blindNote, mayWrite } = await this.contextFor(agentId, chatId, settings, { turn, cutoff, approvals: settings.approvals, signal, chatId });
     if (signal.aborted) return result;
     const steps = [];
     const step = (text) => {
@@ -1113,14 +1205,28 @@ export class Room extends DurableObject {
       changed: (pr) => {
         result.pr = pr;
       },
-      memory: { add: (text, by) => this.addMemory(text, by), remove: (id) => this.removeMemory(id) },
+      memory: {
+        add: (text, scope) => {
+          const project = this.projectOf(chatId);
+          if (scope === 'projekt' && !project) throw new Error('Dieser Chat hat kein Projekt. Gemerkt wird hier nur, was dauerhaft für die Person gilt (scope „person“).');
+          return this.addMemory(text, agentId, scope === 'projekt' ? project.id : null);
+        },
+        remove: (id) => (this.listMemory(this.projectOf(chatId)).some((m) => m.id === id) ? this.removeMemory(id) : null),
+      },
+      setProject: async (args) => {
+        const project = await this.setProject(args, chatId);
+        // Das Repository gilt sofort, auch für den Rest dieser Antwort.
+        toolContext.github = await this.githubConfig(project);
+        policy.githubRepo = toolContext.github?.repo || undefined;
+        return `Projekt „${project.name}“ gehört jetzt zu diesem Chat${project.repo ? `, Repository ${project.repo}` : ', ohne Repository'}.`;
+      },
       searchChat: (words) => this.searchChat(words, chatId),
-      knownUrls: this.knownUrls(chatId, settings),
+      knownUrls: this.knownUrls(chatId),
       displayName: (id) => this.displayName(id),
     };
     const messages = [{ role: 'user', content: parts.length ? [{ type: 'text', text: transcript }, ...parts] : transcript }];
-    const maxRounds = canWrite ? MAX_TOOL_ROUNDS_WRITER : MAX_TOOL_ROUNDS;
-    const maxTokens = canWrite ? Math.max(settings.maxTokens, MIN_TOKENS_WRITER) : settings.maxTokens;
+    const maxRounds = mayWrite && github ? MAX_TOOL_ROUNDS_WRITER : MAX_TOOL_ROUNDS;
+    const maxTokens = mayWrite && github ? Math.max(settings.maxTokens, MIN_TOKENS_WRITER) : settings.maxTokens;
     let state = this.agentState(agentId);
     const segments = [];
     let lastDraft = 0;
@@ -1129,7 +1235,7 @@ export class Room extends DurableObject {
       for (let round = 0; round < maxRounds && !run.stopRequested; round++) {
         let response = null;
         let current = '';
-        for await (const event of client.streamMessage({ system, messages, tools, maxTokens, signal, state, effort: settings.agents[agentId].effort })) {
+        for await (const event of client.streamMessage({ system, messages, tools: hub.list(agentId), maxTokens, signal, state, effort: settings.agents[agentId].effort })) {
           signal.throwIfAborted(); // Stopp gilt sofort, auch wenn der Anbieter weiter sendet
           if (event.type === 'activity') {
             step(event.text);
@@ -1242,18 +1348,20 @@ export class Room extends DurableObject {
 
   // ---------------------------------------------------------------- Gedächtnis und Suche
 
-  listMemory() {
-    return this.sql.exec('SELECT id, ts, author, text FROM memory ORDER BY id').toArray();
+  /** Alles (für die App) oder nur, was in einem Chat gilt: Allgemeines plus das Gedächtnis seines Projekts. */
+  listMemory(project) {
+    const all = this.sql.exec('SELECT id, ts, author, text, project_id AS projectId FROM memory ORDER BY id').toArray();
+    return project === undefined ? all : all.filter((m) => m.projectId === null || m.projectId === project?.id);
   }
 
-  addMemory(text, author) {
+  addMemory(text, author, projectId = null) {
     if (!text) throw new Error('Es fehlt, was gemerkt werden soll.');
     if (text.length > MEMORY_LIMITS.entry) throw tooLong('Der Gedächtnis-Eintrag', text, MEMORY_LIMITS.entry);
-    const all = this.listMemory();
+    const all = this.listMemory().filter((m) => m.projectId === projectId);
     const same = all.find((m) => m.text.toLowerCase() === text.toLowerCase());
     if (same) return same;
     if (all.length >= MEMORY_LIMITS.count) throw new Error(`Das Gedächtnis ist voll (${MEMORY_LIMITS.count} Einträge). Erst etwas Veraltetes löschen.`);
-    const { id } = this.sql.exec('INSERT INTO memory (ts, author, text) VALUES (?, ?, ?) RETURNING id', Date.now(), author, text).toArray()[0];
+    const { id } = this.sql.exec('INSERT INTO memory (ts, author, text, project_id) VALUES (?, ?, ?, ?) RETURNING id', Date.now(), author, text, projectId).toArray()[0];
     this.broadcast({ type: 'memory', memory: this.listMemory() });
     return { id, text };
   }
@@ -1280,9 +1388,9 @@ export class Room extends DurableObject {
   }
 
   /** Adressen, die Florian selbst geschickt hat – nur die (und Links darauf) dürfen die KIs öffnen. */
-  knownUrls(chatId, settings) {
+  knownUrls(chatId) {
     const rows = this.sql.exec("SELECT text FROM messages WHERE chat_id = ? AND author = 'mensch' AND text LIKE '%https://%' ORDER BY id DESC LIMIT 100", chatId).toArray();
-    return new Set([settings.project, ...rows.map((m) => m.text)].flatMap(urlsIn));
+    return new Set([this.projectOf(chatId)?.description, ...rows.map((m) => m.text)].flatMap(urlsIn));
   }
 
   // ---------------------------------------------------------------- Daten
@@ -1387,10 +1495,10 @@ export class Room extends DurableObject {
     this.setKey('main', applyPatch(this.settings(), patch, (provider) => this.registry.authTypes(provider)));
   }
 
-  async githubConfig() {
-    const repo = this.settings().githubRepo;
+  /** GitHub-Zugang für ein Projekt. repo ist null, wenn nur das Konto verbunden ist. */
+  async githubConfig(project) {
     const token = await this.credentials.get('github');
-    return repo && token ? { repo, token } : null;
+    return token ? { token, repo: project?.repo || null } : null;
   }
 
   async settingsPayload() {
@@ -1423,7 +1531,7 @@ export class Room extends DurableObject {
       settings,
       agents,
       order: AGENT_ORDER,
-      limits: { ...LIMITS, memory: MEMORY_LIMITS.entry },
+      limits: { ...LIMITS, memory: MEMORY_LIMITS.entry, project: PROJECT_LIMITS.description },
       credentials: await this.credentials.describeAll(),
       usage: this.usageSummary(),
       fileUsage: this.files.usage(),
@@ -1493,7 +1601,7 @@ function changeText({ description, files }) {
 function publicCard(card) {
   let details = '';
   try {
-    details = card.name === 'repo_propose_change' ? changeText(card.details) : typeof card.details === 'string' ? card.details : JSON.stringify(card.details, null, 2);
+    details = card.name === 'project_set' ? card.details.description : card.name === 'repo_propose_change' ? changeText(card.details) : typeof card.details === 'string' ? card.details : JSON.stringify(card.details, null, 2);
   } catch {
     details = '';
   }
