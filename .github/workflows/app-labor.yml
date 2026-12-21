@@ -63,6 +63,15 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/Trio.ipa" https://github.com/Cordura1945/TrioMessenger/releases/download/app-latest/Trio.ipa
           bun labor/selbsttest.js "$RUNNER_TEMP/Trio.ipa"
 
+      - name: Suche nach Absturzberichten
+        if: failure() && github.event_name == 'push'
+        run: |
+          date
+          ls -la ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports 2>&1 | tail -40
+          find ~/Library /Library/Logs /private/var/folders "$RUNNER_TEMP" -name '*.ips' -newermt '-20 minutes' 2>/dev/null | head
+          launchctl list | grep -i crash; launchctl print-disabled gui/$UID | grep -i crash; sudo launchctl list | grep -i crash
+          xcrun simctl spawn booted log show --last 6m --style compact --predicate 'eventMessage CONTAINS "com.cordura1945.trio" AND (eventMessage CONTAINS[c] "exited" OR eventMessage CONTAINS[c] "SIGSEGV" OR eventMessage CONTAINS[c] "crash" OR eventMessage CONTAINS[c] "termination")' | cut -c1-420 | tail -40
+
       - name: Umbau einer fremden Datei wird abgelehnt
         if: github.event_name == 'push'
         working-directory: labor

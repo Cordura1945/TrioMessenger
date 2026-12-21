@@ -356,6 +356,7 @@ export function describeView({ state, alert, note, size, elements, crash }) {
   if (crash) head.push(`❌ Die App ist abgestürzt:\n${crash}\n`);
   else if (state === 'beendet') head.push('❌ Die App läuft nicht mehr (beendet oder abgestürzt, ohne Bericht).');
   else if (state === 'hinten') head.push('Die App ist im Hintergrund.');
+  else if (state === 'haengt') head.push('⚠️ Die App ist vorne, antwortet aber nicht (blockierter Haupt-Thread?).');
   if (note) head.push(note);
   if (alert) head.push('Eine Meldung von iOS liegt über der App:');
   const lines = elements.map((e, i) => {

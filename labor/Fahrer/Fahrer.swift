@@ -10,6 +10,9 @@ final class Fahrer: XCTestCase {
     private lazy var app = XCUIApplication(bundleIdentifier: env["LABOR_APP"] ?? "")
     private let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
+    /// Home-Taste gedrückt: Dann ist eine App, die nicht antwortet, im Hintergrund und hängt nicht.
+    private var verlassen = false
+
     func testFahren() {
         continueAfterFailure = true
         nichtAufRuheWarten()
@@ -62,11 +65,16 @@ final class Fahrer: XCTestCase {
             let loeschen = Int(zahl("loeschen") ?? 0)
             if loeschen > 0 { app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: min(loeschen, 400))) }
             app.typeText(b["text"] as? String ?? "")
-        case "start": XCUIDevice.shared.press(.home)
-        case "zurueck": app.activate()
+        case "start":
+            XCUIDevice.shared.press(.home)
+            verlassen = true
+        case "zurueck":
+            app.activate()
+            verlassen = false
         case "neustart":
             app.terminate()
             app.launch()
+            verlassen = false
             _ = ruhigeAnsicht(nr: 0)
         case "drehen": XCUIDevice.shared.orientation = XCUIDevice.shared.orientation.isLandscape ? .portrait : .landscapeLeft
         default: break
@@ -91,11 +99,10 @@ final class Fahrer: XCTestCase {
     }
 
     private func ansicht(nr: Int) -> [String: Any] {
-        let laeuft = app.state == .runningForeground
+        var laeuft = app.state == .runningForeground
         let schirm = XCUIScreen.main.screenshot().image
         var out: [String: Any] = [
             "nr": nr,
-            "zustand": laeuft ? "vorne" : app.state == .notRunning ? "beendet" : "hinten",
             "breite": schirm.size.width,
             "hoehe": schirm.size.height,
             "bild": verkleinert(schirm).base64EncodedString(),
@@ -106,9 +113,18 @@ final class Fahrer: XCTestCase {
         if system.alerts.firstMatch.exists, let meldung = try? system.alerts.firstMatch.snapshot() {
             sammeln(meldung, in: flaeche, nach: &liste)
             out["systemmeldung"] = true
-        } else if laeuft, let baum = try? app.snapshot() {
-            sammeln(baum, in: flaeche, nach: &liste)
+        } else if laeuft {
+            if let baum = try? app.snapshot() {
+                sammeln(baum, in: flaeche, nach: &liste)
+                verlassen = false
+            } else {
+                // XCTest merkt oft erst jetzt, dass die App weg ist. Ist sie noch vorne, antwortet sie nicht mehr.
+                pause(0.5)
+                laeuft = app.state == .runningForeground && !verlassen
+                if laeuft { out["haengt"] = true }
+            }
         }
+        out["zustand"] = laeuft ? (out["haengt"] == nil ? "vorne" : "haengt") : app.state == .notRunning ? "beendet" : "hinten"
         out["elemente"] = liste
         return out
     }
