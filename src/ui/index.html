@@ -1161,8 +1161,95 @@ $('filePicker').onchange = () => {
   for (const file of $('filePicker').files) addPending(file);
   $('filePicker').value = '';
 };
+input.addEventListener('paste', (event) => {
+  const files = Array.from(event.clipboardData?.files || []).filter((f) => /^(image|video)\//.test(f.type));
+  if (!files.length) return;
+  event.preventDefault();
+  for (const f of files) addPending(f);
+});
+
+// Original und KI-Ansicht getrennt halten. Bilder und Videoframes werden
+// auf dem Gerät dekodiert. Kein Upload an einen weiteren Dienst.
+function waitMedia(el, event, signal) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(fail, 10000);
+    function finish(ok) {
+      clearTimeout(timer);
+      el.removeEventListener(event, done);
+      el.removeEventListener('error', fail);
+      signal.removeEventListener('abort', fail);
+      if (ok) resolve();
+      else reject(new Error('Medium kann hier nicht gelesen werden.'));
+    }
+    function done() { finish(true); }
+    function fail() { finish(false); }
+    el.addEventListener(event, done);
+    el.addEventListener('error', fail);
+    signal.addEventListener('abort', fail);
+    if (signal.aborted) fail();
+  });
+}
+async function mediaPreview(p) {
+  const video = /^video\//.test(p.mime) || /\.(mov|mp4|m4v|webm|avi|mkv)$/i.test(p.name);
+  const photo = /^image\//.test(p.mime) || /\.(heif|heic|avif|jpe?g|png|gif|webp|bmp|tiff?)$/i.test(p.name);
+  if (!video && (!photo || (/^image\/(png|jpe?g|gif|webp)$/.test(p.mime) && p.size <= 4500000))) return null;
+  const signal = p.abort.signal;
+  const el = document.createElement(video ? 'video' : 'img');
+  const canvas = document.createElement('canvas');
+  const url = URL.createObjectURL(p.file);
+  try {
+    if (video) {
+      el.muted = true;
+      el.playsInline = true;
+      el.preload = 'auto';
+    }
+    const ready = waitMedia(el, video ? 'loadedmetadata' : 'load', signal);
+    el.src = url;
+    await ready;
+    const w = video ? el.videoWidth : el.naturalWidth;
+    const h = video ? el.videoHeight : el.naturalHeight;
+    if (!w || !h || (video && (!Number.isFinite(el.duration) || el.duration <= 0))) throw new Error('Ungültiges Medium');
+    const count = video ? (el.duration < 1 ? 3 : el.duration < 4 ? 6 : 12) : 1;
+    const cols = !video ? 1 : count === 3 ? (w >= h ? 1 : 3) : count === 6 ? (w >= h ? 2 : 3) : (w >= h ? 3 : 4);
+    const rows = count / cols;
+    const bar = video ? 30 : 0;
+    const scale = Math.min(1, 2000 / (cols * w), (2000 - rows * bar) / (rows * h));
+    const cw = Math.max(1, Math.floor(w * scale)), ch = Math.max(1, Math.floor(h * scale));
+    canvas.width = cw * cols;
+    canvas.height = (ch + bar) * rows;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    ctx.fillStyle = video ? '#101520' : '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillStyle = '#fff';
+    for (let i = 0; i < count; i++) {
+      const x = (i % cols) * cw, y = Math.floor(i / cols) * (ch + bar);
+      if (video) {
+        const seek = waitMedia(el, 'seeked', signal);
+        el.currentTime = (el.duration * (i + 0.5)) / count;
+        await seek;
+        if (el.readyState < 2) await waitMedia(el, 'loadeddata', signal);
+        ctx.fillText(el.currentTime.toFixed(2) + ' s', x + 7, y + ch + 22);
+      }
+      ctx.drawImage(el, x, y, cw, ch);
+    }
+    for (const quality of [0.87, 0.7, 0.5, 0.32]) {
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+      if (blob?.size && blob.size <= 800 * 1024) return { blob, count, video };
+    }
+    throw new Error('Vorschau zu groß');
+  } finally {
+    canvas.width = canvas.height = 1;
+    el.removeAttribute('src');
+    if (video) el.load();
+    URL.revokeObjectURL(url);
+  }
+}
+// Auf Mobilgeräten nur ein Video gleichzeitig dekodieren.
+let mediaQueue = Promise.resolve();
 function addPending(file) {
   const p = { key: Math.random().toString(36).slice(2), file, name: file.name || 'Datei', size: file.size, mime: file.type || 'application/octet-stream', progress: 0 };
+  p.abort = new AbortController();
   if (/^image\//.test(p.mime)) p.preview = URL.createObjectURL(file);
   if (state.fileInfo && file.size > state.fileInfo.maxBytes) p.error = `zu groß (max. ${formatBytes(state.fileInfo.maxBytes)})`;
   state.pending.push(p);
@@ -1192,11 +1279,27 @@ async function uploadPending(p) {
   try {
     const begin = await api('/api/files', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: p.name, mime: p.mime, size: p.size }) });
     p.uploadId = begin.id;
+    if (p.cancelled) return await api('/api/files/' + begin.id, { method: 'DELETE' });
     for (let i = 0; i < begin.parts; i++) {
       if (p.cancelled) return;
       const blob = p.file.slice(i * begin.partBytes, (i + 1) * begin.partBytes);
       await putPart(`/api/files/${begin.id}/parts/${i}`, blob, (loaded) => { p.progress = (i * begin.partBytes + loaded) / Math.max(1, p.size); renderPending(); }, p);
     }
+    if (p.cancelled) return;
+    try {
+      const preview = mediaQueue.then(() => p.cancelled ? null : mediaPreview(p));
+      mediaQueue = preview.then(() => {}, () => {});
+      const result = await preview;
+      if (result && !p.cancelled) {
+        await api('/api/files/' + begin.id + '/preview', { method: 'PUT', body: result.blob, signal: p.abort.signal });
+        if (result.video) p.label = result.count + ' Bilder · ohne Ton';
+      }
+    } catch {
+      if (p.cancelled) return;
+      p.label = 'Keine KI-Vorschau';
+      banner(p.name + ': Nur das Original wird angehängt. Eine KI-Vorschau war nicht möglich.', true);
+    }
+    if (p.cancelled) return;
     const meta = await api(`/api/files/${begin.id}/complete`, { method: 'POST' });
     p.id = meta.id;
     p.progress = 1;
@@ -1209,6 +1312,7 @@ function removePending(key) {
   const p = state.pending.find((x) => x.key === key);
   if (!p) return;
   p.cancelled = true;
+  p.abort.abort();
   p.xhr?.abort();
   if (p.uploadId && !p.id) api(`/api/files/${p.uploadId}`, { method: 'DELETE' }).catch(() => {});
   if (p.preview) URL.revokeObjectURL(p.preview);
@@ -1221,7 +1325,7 @@ function renderPending() {
   box.innerHTML = state.pending.map((p) => `<div class="pend ${p.error ? 'err' : ''}" title="${esc(p.name)}">
       ${p.preview ? `<img src="${p.preview}" alt="">` : `<span class="pbig">${(FILE_ICONS.find(([re]) => re.test(p.mime)) || [null, '📎'])[1]}</span>`}
       <button type="button" class="px" data-remove="${p.key}" aria-label="Entfernen">×</button>
-      <span class="pname">${esc(p.error || p.name)}</span>
+      <span class="pname">${esc(p.error || p.label || p.name)}</span>
       ${p.id || p.error ? '' : `<span class="pbar" style="width:${Math.round(p.progress * 100)}%"></span>`}
     </div>`).join('');
   updateSend();
@@ -1279,7 +1383,7 @@ $('composer').onsubmit = (e) => {
   if (!text && !ready.length) { if (state.busy) send({ type: 'stop', chatId: state.chatId }); return; }
   if (state.pending.some((p) => !p.id && !p.error)) return;
   const full = state.replyTo ? `> ${agentName(state.replyTo.author)}: ${excerpt(state.replyTo.text)}\n\n${text}` : text;
-  if (send({ type: 'send', chatId: state.chatId, text: full, files: ready.map((p) => p.id) })) {
+  if (send({ type: 'send', chatId: state.chatId, text: full, replyTo: state.replyTo?.id, files: ready.map((p) => p.id) })) {
     input.value = '';
     state.pending.forEach((p) => p.preview && URL.revokeObjectURL(p.preview));
     state.pending = [];

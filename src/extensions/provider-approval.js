@@ -3,6 +3,7 @@
 // the model must never see or invoke the approval callback.
 import { AGENTS, AGENT_ORDER } from '../agents.js';
 import { randomToken } from '../security.js';
+import { VeniceClient } from '../ai/venice.js';
 
 function features(body) {
   if (typeof body !== 'string') return [];
@@ -98,6 +99,10 @@ export function createGuardedClient(
 
   // authFetchImpl: Token-Erneuerung der Abo-Anmeldungen läuft ohne Freigabekarte (Claude, siehe PR #7).
   const result = registry.create({ provider, authType, model, credentials, fetchImpl: guardedFetch, authFetchImpl: fetchImpl });
-  if (result.auth.type !== authType) throw new Error('Abweichende Anmeldeart gesperrt.');
+  // „venice“ ist der Name des Registry-Eintrags. Nur der dazugehörige
+  // Venice-Client mit dem expliziten Venice-Schlüssel ist hier zulässig.
+  const venice = authType === 'venice' && result.client instanceof VeniceClient &&
+    result.auth.name === 'venice' && result.auth.type === 'apiKey';
+  if (!venice && result.auth.type !== authType) throw new Error('Abweichende Anmeldeart gesperrt.');
   return result;
 }

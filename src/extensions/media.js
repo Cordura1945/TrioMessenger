@@ -20,9 +20,21 @@ export function previewRequired(f) {
 // Ungültige oder übergroße Vorschauen nicht speichern. Kein Base64 in der
 // Nachrichtenhistorie, in der Dateiliste oder in den öffentlichen Metadaten.
 export function validPreview(bytes) {
-  return bytes.length >= 4 && bytes.length <= MAX_PREVIEW_BYTES &&
-    bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 &&
-    bytes.at(-2) === 255 && bytes.at(-1) === 217;
+  if (bytes.length > MAX_PREVIEW_BYTES || bytes[0] !== 255 || bytes[1] !== 216 ||
+      bytes.at(-2) !== 255 || bytes.at(-1) !== 217) return false;
+  // Canvas liefert Baseline- oder Progressive-JPEG. Breite und Höhe aus
+  // dem Frame-Header lesen, ohne die Pixel im Worker zu dekodieren.
+  const word = (i) => bytes[i] * 256 + bytes[i + 1];
+  for (let i = 2; i + 10 < bytes.length && bytes[i] === 255;) {
+    const marker = bytes[i + 1], length = word(i + 2);
+    if (length < 2 || i + 2 + length > bytes.length || marker === 218) return false;
+    if (marker === 192 || marker === 194) {
+      const height = word(i + 5), width = word(i + 7);
+      return length >= 11 && height > 0 && width > 0 && height <= 2000 && width <= 2000;
+    }
+    i += 2 + length;
+  }
+  return false;
 }
 
 export function prepareMedia(items, files, vision) {
@@ -41,14 +53,15 @@ export function prepareMedia(items, files, vision) {
       notes.push(label + ' ist nicht sichtbar. Für dieses Modell ist keine Bilderkennung bestätigt.');
       continue;
     }
-    const preview = previewRequired(f) ? files.preview(f.id) : null;
-    if (previewRequired(f) && !preview) {
+    const needsPreview = previewRequired(f);
+    const preview = needsPreview ? files.preview(f.id) : null;
+    if (needsPreview && !preview) {
       notes.push(label + ' ist nicht sichtbar. Keine lesbare Vorschau. Bitte als JPEG bzw. abspielbares Video neu anhängen.');
       continue;
     }
     const image = preview
       ? { type: 'file', name: f.name + '.jpg', mimeType: 'image/jpeg', size: preview.length, bytes: async () => preview }
-      : files.part(f);
+      : files.part(f.mime === 'image/jpg' ? { ...f, mime: 'image/jpeg' } : f);
     if (size + image.size > MAX_TURN_IMAGE_BYTES) {
       notes.push(label + ' ist wegen des Bildlimits nicht sichtbar. Bitte einzeln senden.');
       continue;
